@@ -5,6 +5,7 @@ import type {
   AvatarEyes,
   AvatarMouth,
   DrawPoint,
+  FillPayload,
   RoomSettings,
   StrokeChunkPayload,
 } from './types.js';
@@ -236,5 +237,33 @@ export function sanitizeStrokeChunk(raw: unknown): StrokeChunkPayload | null {
     isEraser,
     points,
     done: candidate.done === true,
+  };
+}
+
+export function sanitizeFillPayload(raw: unknown): FillPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<FillPayload>;
+
+  if (
+    typeof candidate.id !== 'string' ||
+    candidate.id.length === 0 ||
+    candidate.id.length > GAME_CONFIG.MAX_STROKE_ID_LENGTH
+  ) {
+    return null;
+  }
+
+  if (typeof candidate.x !== 'number' || typeof candidate.y !== 'number') return null;
+  if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) return null;
+
+  if (!isAllowedBrushColor(candidate.color)) return null;
+
+  const x = Math.min(GAME_CONFIG.CANVAS_WIDTH - 1, Math.max(0, Math.floor(candidate.x)));
+  const y = Math.min(GAME_CONFIG.CANVAS_HEIGHT - 1, Math.max(0, Math.floor(candidate.y)));
+
+  return {
+    id: candidate.id,
+    x,
+    y,
+    color: candidate.color.toUpperCase(),
   };
 }

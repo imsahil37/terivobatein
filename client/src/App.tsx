@@ -8,6 +8,8 @@ import {
   type ClearCommand,
   type DrawingCommand,
   type DrawSyncPayload,
+  type FillCommand,
+  type FillPayload,
   type RoomSettings,
   type RoomSnapshot,
   type StrokeChunkPayload,
@@ -126,6 +128,9 @@ export function App() {
     const handleDrawChunk = (chunk: StrokeChunkPayload) => {
       drawingBoardRef.current?.applyRemoteChunk(chunk);
     };
+    const handleDrawFill = (cmd: FillCommand) => {
+      drawingBoardRef.current?.applyRemoteFill(cmd);
+    };
     const handleDrawClear = (cmd: ClearCommand) => {
       drawingBoardRef.current?.applyRemoteClear(cmd);
     };
@@ -137,6 +142,7 @@ export function App() {
     socket.on(EVENTS.ROOM_ERROR, handleError);
     socket.on(EVENTS.DRAW_SYNC, handleDrawSync);
     socket.on(EVENTS.DRAW_STROKE_CHUNK, handleDrawChunk);
+    socket.on(EVENTS.DRAW_FILL, handleDrawFill);
     socket.on(EVENTS.DRAW_CLEAR, handleDrawClear);
 
     setConnected(socket.connected);
@@ -149,6 +155,7 @@ export function App() {
       socket.off(EVENTS.ROOM_ERROR, handleError);
       socket.off(EVENTS.DRAW_SYNC, handleDrawSync);
       socket.off(EVENTS.DRAW_STROKE_CHUNK, handleDrawChunk);
+      socket.off(EVENTS.DRAW_FILL, handleDrawFill);
       socket.off(EVENTS.DRAW_CLEAR, handleDrawClear);
       socket.disconnect();
       socketRef.current = null;
@@ -284,6 +291,10 @@ export function App() {
     socketRef.current?.emit(EVENTS.DRAW_STROKE_CHUNK, chunk);
   }, []);
 
+  const handleDrawFill = useCallback((payload: FillPayload) => {
+    socketRef.current?.emit(EVENTS.DRAW_FILL, payload);
+  }, []);
+
   const handleDrawClear = useCallback(() => {
     socketRef.current?.emit(EVENTS.DRAW_CLEAR, (res) => {
       if (res && !res.ok) {
@@ -310,6 +321,7 @@ export function App() {
         drawingBoardRef={drawingBoardRef}
         initialDrawingCommands={initialDrawingCommands}
         onStrokeChunk={handleStrokeChunk}
+        onFill={handleDrawFill}
         onDrawClear={handleDrawClear}
         onDrawUndo={handleDrawUndo}
         onUpdateSettings={handleUpdateSettings}

@@ -3,6 +3,8 @@ import {
   GAME_CONFIG,
   type ClearCommand,
   type DrawingCommand,
+  type FillCommand,
+  type FillPayload,
   type StrokeChunkPayload,
   type StrokeCommand,
 } from '@terivobatein/shared';
@@ -97,6 +99,23 @@ export class DrawingLog {
       points: acceptedPoints,
       done: chunk.done === true,
     };
+  }
+
+  appendFill(payload: FillPayload): FillCommand | null {
+    this.finalizeActiveStroke();
+    if (this.commands.length >= GAME_CONFIG.MAX_COMMANDS_PER_TURN) {
+      return null;
+    }
+
+    const cmd: FillCommand = {
+      type: 'fill',
+      id: payload.id,
+      x: payload.x,
+      y: payload.y,
+      color: payload.color,
+    };
+    this.commands.push(cmd);
+    return cmd;
   }
 
   clear(): ClearCommand | null {

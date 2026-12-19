@@ -12,6 +12,8 @@ import {
   type ClearCommand,
   type DrawingCommand,
   type DrawPoint,
+  type FillCommand,
+  type FillPayload,
   type StrokeChunkPayload,
 } from '@terivobatein/shared';
 import {
@@ -25,6 +27,7 @@ import {
 export interface DrawingBoardHandle {
   syncCommands: (commands: DrawingCommand[]) => void;
   applyRemoteChunk: (chunk: StrokeChunkPayload) => void;
+  applyRemoteFill: (command: FillCommand) => void;
   applyRemoteClear: (command: ClearCommand) => void;
 }
 
@@ -33,11 +36,12 @@ interface DrawingBoardProps {
   drawerName: string;
   initialCommands: DrawingCommand[];
   onStrokeChunk: (chunk: StrokeChunkPayload) => void;
+  onFill: (payload: FillPayload) => void;
   onClear: () => void;
   onUndo: () => void;
 }
 
-type Tool = 'brush' | 'eraser';
+type Tool = 'brush' | 'eraser' | 'fill';
 
 function makeStrokeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -64,7 +68,7 @@ function toLogicalPoint(
 
 export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
   function DrawingBoard(
-    { canDraw, drawerName, initialCommands, onStrokeChunk, onClear, onUndo },
+    { canDraw, drawerName, initialCommands, onStrokeChunk, onFill, onClear, onUndo },
     ref,
   ) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -95,11 +99,11 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
         off.height = GAME_CONFIG.CANVAS_HEIGHT;
         baseCanvasRef.current = off;
       }
-      return baseCanvasRef.current.getContext('2d');
+      return baseCanvasRef.current.getContext('2d', { willReadFrequently: true });
     }, []);
 
     const getDisplayCtx = useCallback((): CanvasRenderingContext2D | null => {
-      return canvasRef.current?.getContext('2d') ?? null;
+      return canvasRef.current?.getContext('2d', { willReadFrequently: true }) ?? null;
     }, []);
 
     const blitBaseWithOverlay = useCallback(
@@ -251,6 +255,16 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
           }
           setCommandCount(commandsRef.current.length);
         },
+        applyRemoteFill(command: FillCommand) {
+          commitRemoteStrokeIfDifferent(null);
+          commandsRef.current.push(command);
+          const baseCtx = ensureBaseCanvas();
+          if (baseCtx) {
+            renderCommand(baseCtx, command);
+          }
+          blitBaseWithOverlay();
+          setCommandCount(commandsRef.current.length);
+        },
         applyRemoteClear(command: ClearCommand) {
           remoteActiveStrokeIdRef.current = null;
           commandsRef.current.push(command);
@@ -313,6 +327,8 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
           setTool('brush');
         } else if (e.key.toLowerCase() === 'e') {
           setTool('eraser');
+        } else if (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'g') {
+          setTool('fill');
         }
       };
       window.addEventListener('keydown', onKeyDown);
@@ -327,16 +343,39 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
       const canvas = canvasRef.current;
       if (!canvas) return;
       e.preventDefault();
+      // Snapshot any in-progress remote stroke before starting local action
+      commitRemoteStrokeIfDifferent(null);
+
+      const point = toLogicalPoint(canvas, e.clientX, e.clientY);
+
+      if (tool === 'fill') {
+        const fillId = makeStrokeId();
+        const fx = Math.min(GAME_CONFIG.CANVAS_WIDTH - 1, Math.max(0, Math.floor(point.x)));
+        const fy = Math.min(GAME_CONFIG.CANVAS_HEIGHT - 1, Math.max(0, Math.floor(point.y)));
+        const cmd: FillCommand = {
+          type: 'fill',
+          id: fillId,
+          x: fx,
+          y: fy,
+          color: color.toUpperCase(),
+        };
+        commandsRef.current.push(cmd);
+        const baseCtx = ensureBaseCanvas();
+        if (baseCtx) {
+          renderCommand(baseCtx, cmd);
+        }
+        blitBaseWithOverlay();
+        setCommandCount(commandsRef.current.length);
+        onFill({ id: fillId, x: fx, y: fy, color: cmd.color });
+        return;
+      }
+
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch {
         // ignore synthetic or non-capturable pointers
       }
 
-      // Snapshot any in-progress remote stroke before starting local stroke
-      commitRemoteStrokeIfDifferent(null);
-
-      const point = toLogicalPoint(canvas, e.clientX, e.clientY);
       const strokeId = makeStrokeId();
       const isEraser = tool === 'eraser';
       const activeColor = isEraser ? '#FFFFFF' : color;
@@ -413,7 +452,7 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
 
     return (
       <div className="drawing-board">
-        <div className={`canvas-frame ${canDraw ? 'is-drawable' : 'is-readonly'}`}>
+        <div className={`canvas-frame ${canDraw ? 'is-drawable' : 'is-readonly'} ${canDraw && tool === 'fill' ? 'is-fill-tool' : ''}`}>
           <canvas
             ref={canvasRef}
             width={GAME_CONFIG.CANVAS_WIDTH}
@@ -432,7 +471,7 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
           <div className="toolbar" data-testid="drawing-toolbar">
             <div className="palette-grid" role="group" aria-label="Color palette">
               {GAME_CONFIG.COLOR_PALETTE.map((swatchColor) => {
-                const isActive = tool === 'brush' && color.toUpperCase() === swatchColor.toUpperCase();
+                const isActive = tool !== 'eraser' && color.toUpperCase() === swatchColor.toUpperCase();
                 return (
                   <button
                     key={swatchColor}
@@ -444,7 +483,7 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
                     data-testid={`color-swatch-${swatchColor.replace('#', '')}`}
                     onClick={() => {
                       setColor(swatchColor);
-                      setTool('brush');
+                      if (tool === 'eraser') setTool('brush');
                     }}
                   />
                 );
@@ -490,6 +529,14 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
                   onClick={() => setTool('eraser')}
                 >
                   Eraser
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${tool === 'fill' ? 'btn-secondary' : 'btn-subtle'}`}
+                  data-testid="tool-fill"
+                  onClick={() => setTool('fill')}
+                >
+                  Fill
                 </button>
                 <button
                   type="button"

@@ -7,6 +7,7 @@ import {
   type ClearCommand,
   type ClientToServerEvents,
   type DrawSyncPayload,
+  type FillCommand,
   type JoinRoomSuccess,
   type ServerToClientEvents,
   type SocketAck,
@@ -149,5 +150,39 @@ describe('Canvas drawing sync server (Milestone 2)', () => {
     expect(gs.commands).toHaveLength(1);
     expect(ls.commands).toHaveLength(1);
     expect(gs.commands[0]?.id).toBe('stroke-a');
+
+    // Host fills -> non-drawer receives clamped fill command; guest fill is ignored
+    const guestFillPromise = new Promise<FillCommand>((res) =>
+      guest.once(EVENTS.DRAW_FILL, res),
+    );
+    guest.emit(EVENTS.DRAW_FILL, {
+      id: 'hijack-fill',
+      x: 10,
+      y: 10,
+      color: '#FF4D4D',
+    });
+    host.emit(EVENTS.DRAW_FILL, {
+      id: 'fill-1',
+      x: 999.7,
+      y: 120.9,
+      color: '#69DB7C',
+    });
+    const fillCmd = await guestFillPromise;
+    expect(fillCmd).toEqual({
+      type: 'fill',
+      id: 'fill-1',
+      x: GAME_CONFIG.CANVAS_WIDTH - 1,
+      y: 120,
+      color: '#69DB7C',
+    });
+
+    // Undo fill -> stroke-a remains
+    const undoFillSync = new Promise<DrawSyncPayload>((res) =>
+      guest.once(EVENTS.DRAW_SYNC, res),
+    );
+    host.emit(EVENTS.DRAW_UNDO);
+    const afterUndoFill = await undoFillSync;
+    expect(afterUndoFill.commands).toHaveLength(1);
+    expect(afterUndoFill.commands[0]?.id).toBe('stroke-a');
   });
 });

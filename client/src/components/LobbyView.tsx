@@ -3,6 +3,7 @@ import {
   GAME_CONFIG,
   parseCustomWords,
   type DrawingCommand,
+  type FillPayload,
   type RoomSettings,
   type RoomSnapshot,
   type StrokeChunkPayload,
@@ -18,6 +19,7 @@ interface LobbyViewProps {
   drawingBoardRef: RefObject<DrawingBoardHandle | null>;
   initialDrawingCommands: DrawingCommand[];
   onStrokeChunk: (chunk: StrokeChunkPayload) => void;
+  onFill: (payload: FillPayload) => void;
   onDrawClear: () => void;
   onDrawUndo: () => void;
   onUpdateSettings: (patch: Partial<RoomSettings>) => void;
@@ -33,6 +35,7 @@ export function LobbyView({
   drawingBoardRef,
   initialDrawingCommands,
   onStrokeChunk,
+  onFill,
   onDrawClear,
   onDrawUndo,
   onUpdateSettings,
@@ -165,6 +168,7 @@ export function LobbyView({
           drawerName={activeDrawer?.name ?? 'the host'}
           initialCommands={initialDrawingCommands}
           onStrokeChunk={onStrokeChunk}
+          onFill={onFill}
           onClear={onDrawClear}
           onUndo={onDrawUndo}
         />

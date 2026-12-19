@@ -10,6 +10,7 @@ import {
   normalizeRoomCode,
   sanitizeAvatar,
   sanitizeDisplayName,
+  sanitizeFillPayload,
   sanitizeStrokeChunk,
   type ClientToServerEvents,
   type RoomSettings,
@@ -256,6 +257,20 @@ export function createServerApp(options: ServerAppOptions = {}) {
       if (!accepted) return;
 
       socket.to(context.room.code).emit(EVENTS.DRAW_STROKE_CHUNK, accepted);
+    });
+
+    socket.on(EVENTS.DRAW_FILL, (rawFill) => {
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context || !context.room.canDraw(context.playerId)) return;
+      if (!drawRateLimiter.allow(socket.id)) return;
+
+      const sanitized = sanitizeFillPayload(rawFill);
+      if (!sanitized) return;
+
+      const cmd = context.room.drawingLog.appendFill(sanitized);
+      if (!cmd) return;
+
+      socket.to(context.room.code).emit(EVENTS.DRAW_FILL, cmd);
     });
 
     socket.on(EVENTS.DRAW_CLEAR, (ack) => {

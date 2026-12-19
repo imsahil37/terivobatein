@@ -709,6 +709,10 @@ select:disabled,
   -webkit-user-select: none;
 }
 
+.canvas-frame.is-fill-tool .drawing-canvas {
+  cursor: cell;
+}
+
 .canvas-frame.is-readonly .drawing-canvas {
   cursor: default;
 }

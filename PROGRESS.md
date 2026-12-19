@@ -46,6 +46,22 @@
     - Also retroactively confirmed Milestone 1 lobby & live settings sync (read-only on guests).
     - Confirmed **0 differing pixels (`maxDiff=0`)** across mouse drawing, synthetic touch drawing, eraser, undo eraser, late-joiner mobile replay, refreshed-tab replay, clear, and undo clear, with zero console/page errors.
 
+### Milestone 3: Fill bucket
+- **Deterministic scanline flood fill** (`shared/src/`):
+  - Added `floodFill.ts` with `parseHexColor` and iterative stack-based `scanlineFloodFill` operating directly on `Uint8ClampedArray` RGBA buffers using integer Chebyshev color distance (`GAME_CONFIG.FILL_COLOR_TOLERANCE`) and a `Uint8Array` visited mask so results are byte-for-byte identical across engines and cannot overflow the call stack or loop infinitely.
+  - Added `FillCommand`, `FillPayload`, `EVENTS.DRAW_FILL`, and `sanitizeFillPayload` (integer clamping to `[0..799] × [0..599]`, strict palette color validation).
+- **Server command log & relay** (`server/src/`):
+  - Added `DrawingLog.appendFill()` (finalizes active stroke, respects `MAX_COMMANDS_PER_TURN`) and rate-limited `draw:fill` handler strictly gated to `room.canDraw(playerId)`.
+  - Fill commands are stored directly in `DrawingLog` so `undo` and late-joiner/refresh replay stay exact.
+- **Client tool & renderer** (`client/src/`):
+  - `drawing/renderer.ts`: handles `type: 'fill'` via `getImageData` -> `scanlineFloodFill` -> `putImageData` inside command replay.
+  - `components/DrawingBoard.tsx`: added **Fill** tool button (`data-testid="tool-fill"`, keyboard shortcuts `F`/`G`), `willReadFrequently: true` 2D context option, cell cursor indicator, `applyRemoteFill`, and keeping Fill selected when switching color swatches (skribbl.io-like behavior).
+  - Wired `EVENTS.DRAW_FILL` through `LobbyView.tsx` and `App.tsx`.
+- **Tests & browser verification**:
+  - `shared/src/floodFill.test.ts` (5 unit tests covering hex parsing/payload sanitization, enclosed box fill without leak, tolerance + non-convex U-shape determinism, target-within-tolerance safe termination, and full `800×600` fill).
+  - Extended `server/src/drawing.test.ts` with clamped fill relay, non-drawer fill rejection, and undo-fill check. Total Vitest suite: **17/17 passing**.
+  - Verified in **3 real Chromium Headless Shell tabs** (2 desktop + 1 mobile late joiner): draw closed box → yellow fill inside → undo → green fill inside → blue fill outside → mobile late-joiner replay, all with **0 differing pixels (`maxDiff=0`)** and zero console/page errors.
+
 ## Decisions made
 - **Git repository already existed**: Initial commit (`9642a0d`) was already present on `master`, so `git init` was skipped.
 - **Room code format**: 5-character uppercase codes from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (ambiguous `O`, `0`, `I`, `1`, `L` excluded).
@@ -62,8 +78,12 @@
 - **Defensive pointer capture**: Wrapped `setPointerCapture`/`releasePointerCapture` in `try/catch` so synthetic `PointerEvent` dispatches and edge-case mobile browsers don't throw.
 - **Headless browser testing**: Used the installed Playwright `chromium_headless_shell-1260` binary for real multi-tab verification (also confirmed Milestone 1's 3-tab check visually).
 
+- **Shared deterministic flood fill**: Placed `scanlineFloodFill` in `shared/src/floodFill.ts` using integer Chebyshev distance and a visited mask so it can be unit-tested cleanly in Node without DOM mocks and guarantees identical pixels across every client.
+- **Color swatch with Fill active**: Clicking a palette swatch while `tool === 'fill'` keeps Fill selected (matching skribbl.io); clicking a swatch while `tool === 'eraser'` switches back to Brush.
+- **Keyboard shortcuts**: Added `F` and `G` for Fill (alongside `B` brush, `E` eraser, `Ctrl/Cmd+Z` undo).
+
 ## Known issues / follow-ups
 - Full session-token reconnection grace period (30 s seat hold so a refreshing host keeps the crown even with other players present) and mid-game join are scheduled for Milestone 5.
 
 ## Next
-- **Milestone 3: Fill bucket** — deterministic scanline flood fill in the command log with color tolerance, unit tests, and two-client pixel comparison after draw → fill → undo → fill again.
+- **Milestone 4: Game loop** — original 1,500+ word list + custom words, turn order, word choice, server timer, hints, guessing with Unicode/diacritic normalization and close-guess detection, private guesser/drawer chat, scoring, turn-end and game-end podium screens, and a scripted 3-player Socket.IO bot test verifying scoring and zero secret-word leaks.

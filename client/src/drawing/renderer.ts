@@ -1,5 +1,6 @@
 import {
   GAME_CONFIG,
+  scanlineFloodFill,
   type DrawingCommand,
   type DrawPoint,
   type StrokeChunkPayload,
@@ -66,6 +67,22 @@ export function renderCommand(
 ): void {
   if (command.type === 'clear') {
     clearCanvasSurface(ctx);
+    return;
+  }
+  if (command.type === 'fill') {
+    const img = ctx.getImageData(0, 0, GAME_CONFIG.CANVAS_WIDTH, GAME_CONFIG.CANVAS_HEIGHT);
+    const changed = scanlineFloodFill(
+      img.data,
+      GAME_CONFIG.CANVAS_WIDTH,
+      GAME_CONFIG.CANVAS_HEIGHT,
+      command.x,
+      command.y,
+      command.color,
+      GAME_CONFIG.FILL_COLOR_TOLERANCE,
+    );
+    if (changed) {
+      ctx.putImageData(img, 0, 0);
+    }
     return;
   }
   renderStrokePoints(

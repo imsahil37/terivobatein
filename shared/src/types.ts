@@ -66,12 +66,27 @@ export interface StrokeCommand {
   points: DrawPoint[];
 }
 
+export interface FillCommand {
+  type: 'fill';
+  id: string;
+  x: number;
+  y: number;
+  color: string;
+}
+
 export interface ClearCommand {
   type: 'clear';
   id: string;
 }
 
-export type DrawingCommand = StrokeCommand | ClearCommand;
+export type DrawingCommand = StrokeCommand | FillCommand | ClearCommand;
+
+export interface FillPayload {
+  id: string;
+  x: number;
+  y: number;
+  color: string;
+}
 
 export interface StrokeChunkPayload {
   id: string;
@@ -107,6 +122,7 @@ export const EVENTS = {
   ROOM_NOTICE: 'room:notice',
   GAME_START: 'game:start',
   DRAW_STROKE_CHUNK: 'draw:stroke_chunk',
+  DRAW_FILL: 'draw:fill',
   DRAW_CLEAR: 'draw:clear',
   DRAW_UNDO: 'draw:undo',
   DRAW_SYNC: 'draw:sync',
@@ -141,6 +157,7 @@ export interface ClientToServerEvents {
   ) => void;
   [EVENTS.GAME_START]: (ack?: (response: SocketAck) => void) => void;
   [EVENTS.DRAW_STROKE_CHUNK]: (payload: StrokeChunkPayload) => void;
+  [EVENTS.DRAW_FILL]: (payload: FillPayload) => void;
   [EVENTS.DRAW_CLEAR]: (ack?: (response: SocketAck) => void) => void;
   [EVENTS.DRAW_UNDO]: (ack?: (response: SocketAck) => void) => void;
 }
@@ -150,6 +167,7 @@ export interface ServerToClientEvents {
   [EVENTS.ROOM_NOTICE]: (payload: { message: string; tone?: 'info' | 'warn' }) => void;
   [EVENTS.ROOM_ERROR]: (payload: { message: string }) => void;
   [EVENTS.DRAW_STROKE_CHUNK]: (payload: StrokeChunkPayload) => void;
+  [EVENTS.DRAW_FILL]: (command: FillCommand) => void;
   [EVENTS.DRAW_CLEAR]: (command: ClearCommand) => void;
   [EVENTS.DRAW_SYNC]: (payload: DrawSyncPayload) => void;
 }
