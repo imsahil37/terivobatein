@@ -141,6 +141,18 @@
   - `server/src/voice.test.ts` (2 security integration tests covering 400/403/404/503, cross-room rejection, JWT claim verification, and ensuring API secrets never leak). Total Vitest suite: **29/29 passing**.
   - Verified **2 real Chromium Headless Shell tabs** (with fake mic streams) connecting live to **LiveKit Cloud** via `terivobatein.env`: both obtained HTTP 200 tokens, joined the voice room, displayed each other's per-player `Vol 100%` slider, toggled manual mute (`Mic Off`), auto-muted the drawer during their turn (`Muted (drawing)`), and left cleanly.
 
+### Milestone 8: Deploy prep
+- **Render Blueprint** (`render.yaml`):
+  - Single free web service serving both client and server from the same origin (`runtime: node`, `plan: free`).
+  - Build command: `npm ci && npm run build`, Start command: `npm start`, Health check path: `/healthz`.
+  - Sets `NODE_ENV=production` and marks `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` as `sync: false`.
+- **Documentation** (`README.MD`):
+  - Added features overview, local development instructions, exact GitHub → Render deploy steps, environment variable setup, and final device playtest matrix (Chrome desktop, Safari iOS, Chrome Android).
+- **Package sync**:
+  - Committed `package.json` alongside the already-committed `package-lock.json` so `npm ci` succeeds cleanly from a fresh clone.
+- **Clean-checkout verification**:
+  - Cloned into `/tmp/terivobatein-clean-check` and confirmed `npm ci && npm run build && npm test` (**29/29 passing**) and `npm start` serving `/healthz` (`200`) and `/` (`200`), then removed the temp clone.
+
 ## Decisions made
 - **Git repository already existed**: Initial commit (`9642a0d`) was already present on `master`, so `git init` was skipped.
 - **Room code format**: 5-character uppercase codes from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (ambiguous `O`, `0`, `I`, `1`, `L` excluded).
@@ -180,7 +192,12 @@
 - **Auto-mute drawer state**: Tracks whether muting was applied automatically (`autoMutedRef`) so ending a drawing turn only unmutes players who were auto-muted, never overriding a manual mute.
 
 ## Known issues / follow-ups
-- Automated Chromium verification uses fake audio devices; please also test with 2+ real physical devices (e.g., laptop + phone) to confirm acoustic echo cancellation and real-world mic muting.
+- Automated Chromium verification uses fake audio devices; please test voice chat with 2+ real physical devices (e.g., Chrome desktop, Safari iOS, Chrome Android) to confirm echo cancellation and real mic muting.
+- Vite prints a benign chunk-size advisory (> 500 kB) after adding `livekit-client`; app loads cleanly and gzipped bundle is ~268 kB.
 
 ## Next
-- **Milestone 8: Deploy prep** — add `render.yaml` (free plan, build/start commands, `/healthz`, three LiveKit env vars with `sync: false`), README deploy steps, confirm clean `npm ci && npm run build && npm start`, then stop and hand off manual GitHub/Render steps to the user.
+- **All 8 build-plan milestones are complete.** Manual steps remaining for the user:
+  1. Push `master` to GitHub.
+  2. Create the Render Blueprint web service from `render.yaml`.
+  3. Set `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` in Render.
+  4. Verify `/healthz` returns `voiceConfigured: true` and playtest on desktop + phone.

@@ -21,6 +21,7 @@
     "typecheck": "npm run build -w shared && npm run typecheck -w server && npm run typecheck -w client"
   },
   "devDependencies": {
+    "playwright": "^1.66.1",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"
   }
