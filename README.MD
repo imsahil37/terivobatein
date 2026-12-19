@@ -50,7 +50,7 @@ This repo includes a `render.yaml` Blueprint configured as a single Render free 
    - Connect your GitHub repository `terivobatein`.
    - Render will detect `render.yaml` automatically with:
      - **Plan**: Free
-     - **Build command**: `npm ci && npm run build`
+     - **Build command**: `npm ci --include=dev && npm run build` *(needed because `NODE_ENV=production` skips `devDependencies` like TypeScript, Vite, and `@types/*` otherwise)*
      - **Start command**: `npm start`
      - **Health check path**: `/healthz`
 3. **Set the three LiveKit environment variables** (marked `sync: false` in `render.yaml`, so Render will prompt for them):
