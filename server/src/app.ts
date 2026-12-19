@@ -1,0 +1,284 @@
+import { existsSync } from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { Server } from 'socket.io';
+import {
+  EVENTS,
+  GAME_CONFIG,
+  normalizeRoomCode,
+  sanitizeAvatar,
+  sanitizeDisplayName,
+  type ClientToServerEvents,
+  type RoomSettings,
+  type ServerToClientEvents,
+} from '@terivobatein/shared';
+import { SlidingWindowRateLimiter } from './RateLimiter.js';
+import { RoomManager } from './RoomManager.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export interface ServerAppOptions {
+  corsOrigin?: string | string[] | boolean;
+  clientDistPath?: string;
+}
+
+export function createServerApp(options: ServerAppOptions = {}) {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '64kb' }));
+
+  const httpServer = createServer(app);
+  const corsOrigin = options.corsOrigin ?? false;
+
+  const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
+    cors: corsOrigin
+      ? {
+          origin: corsOrigin,
+          methods: ['GET', 'POST'],
+        }
+      : undefined,
+    maxHttpBufferSize: 128 * 1024,
+  });
+
+  const roomManager = new RoomManager();
+  const settingsRateLimiter = new SlidingWindowRateLimiter(
+    GAME_CONFIG.SETTINGS_RATE_LIMIT_WINDOW_MS,
+    GAME_CONFIG.SETTINGS_RATE_LIMIT_MAX_UPDATES,
+  );
+
+  app.get('/healthz', (_req, res) => {
+    res.status(200).json({
+      status: 'ok',
+      uptimeSec: Math.round(process.uptime()),
+      rooms: roomManager.roomCount,
+    });
+  });
+
+  const clientDistPath =
+    options.clientDistPath ?? path.resolve(__dirname, '../../client/dist');
+
+  if (existsSync(clientDistPath)) {
+    app.use(express.static(clientDistPath));
+    app.get(/^(?!\/api\/|\/socket\.io\/|\/healthz$).*/, (_req, res) => {
+      res.sendFile(path.join(clientDistPath, 'index.html'));
+    });
+  }
+
+  function broadcastRoomState(roomCode: string): void {
+    const room = roomManager.getRoom(roomCode);
+    if (!room) return;
+    io.to(room.code).emit(EVENTS.ROOM_STATE, room.getSnapshot());
+  }
+
+  function handleLeave(socket: Parameters<Parameters<typeof io.on>[1]>[0]): void {
+    const result = roomManager.leaveBySocket(socket.id);
+    if (!result) return;
+    void socket.leave(result.room.code);
+    if (!result.room.isEmpty) {
+      broadcastRoomState(result.room.code);
+      if (result.newHostId) {
+        const nextHost = result.room.getPlayer(result.newHostId);
+        if (nextHost) {
+          io.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
+            message: `${result.removed.name} left. ${nextHost.name} is now the host.`,
+            tone: 'info',
+          });
+        }
+      } else {
+        io.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
+          message: `${result.removed.name} left the room.`,
+          tone: 'info',
+        });
+      }
+    }
+  }
+
+  io.on('connection', (socket) => {
+    socket.on(EVENTS.ROOM_CREATE, (payload, ack) => {
+      if (typeof ack !== 'function') return;
+
+      const name = sanitizeDisplayName(payload?.name);
+      if (name.length < GAME_CONFIG.DISPLAY_NAME_MIN_LENGTH) {
+        ack({ ok: false, error: 'Please enter a display name.' });
+        return;
+      }
+
+      const prevMembership = roomManager.getMembership(socket.id);
+      if (prevMembership) {
+        handleLeave(socket);
+      }
+
+      const avatar = sanitizeAvatar(payload?.avatar);
+      const { room, player } = roomManager.createRoom({
+        socketId: socket.id,
+        name,
+        avatar,
+        sessionToken: typeof payload?.sessionToken === 'string' ? payload.sessionToken : undefined,
+      });
+
+      void socket.join(room.code);
+      const snapshot = room.getSnapshot();
+      socket.emit(EVENTS.ROOM_STATE, snapshot);
+      ack({
+        ok: true,
+        data: {
+          room: snapshot,
+          playerId: player.id,
+          sessionToken: player.sessionToken,
+        },
+      });
+    });
+
+    socket.on(EVENTS.ROOM_JOIN, (payload, ack) => {
+      if (typeof ack !== 'function') return;
+
+      const name = sanitizeDisplayName(payload?.name);
+      if (name.length < GAME_CONFIG.DISPLAY_NAME_MIN_LENGTH) {
+        ack({ ok: false, error: 'Please enter a display name.' });
+        return;
+      }
+
+      const code = normalizeRoomCode(typeof payload?.code === 'string' ? payload.code : '');
+      if (code.length !== GAME_CONFIG.ROOM_CODE_LENGTH) {
+        ack({
+          ok: false,
+          error: `Room codes are ${GAME_CONFIG.ROOM_CODE_LENGTH} characters long.`,
+        });
+        return;
+      }
+
+      const targetRoom = roomManager.getRoom(code);
+      if (!targetRoom) {
+        ack({
+          ok: false,
+          error: 'Room not found. Check the code and try again.',
+          code: 'NOT_FOUND',
+        });
+        return;
+      }
+
+      const prevMembership = roomManager.getMembership(socket.id);
+      if (prevMembership && prevMembership.roomCode !== targetRoom.code) {
+        handleLeave(socket);
+      }
+
+      const avatar = sanitizeAvatar(payload?.avatar);
+      const result = roomManager.joinRoom({
+        code,
+        socketId: socket.id,
+        name,
+        avatar,
+        sessionToken: typeof payload?.sessionToken === 'string' ? payload.sessionToken : undefined,
+      });
+
+      if (!result.ok) {
+        ack({ ok: false, error: result.error, code: result.code });
+        return;
+      }
+
+      void socket.join(result.room.code);
+      const snapshot = result.room.getSnapshot();
+      io.to(result.room.code).emit(EVENTS.ROOM_STATE, snapshot);
+      socket.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
+        message: `${result.player.name} joined the lobby.`,
+        tone: 'info',
+      });
+      ack({
+        ok: true,
+        data: {
+          room: snapshot,
+          playerId: result.player.id,
+          sessionToken: result.player.sessionToken,
+        },
+      });
+    });
+
+    socket.on(EVENTS.ROOM_LEAVE, (ack) => {
+      handleLeave(socket);
+      if (typeof ack === 'function') {
+        ack({ ok: true });
+      }
+    });
+
+    socket.on(EVENTS.ROOM_UPDATE_SETTINGS, (patch, ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+
+      if (!context.room.isHost(context.playerId)) {
+        reply?.({ ok: false, error: 'Only the host can change room settings.' });
+        return;
+      }
+
+      if (!settingsRateLimiter.allow(socket.id)) {
+        reply?.({ ok: false, error: 'Slow down! Updating settings too fast.' });
+        return;
+      }
+
+      const safePatch: Partial<RoomSettings> =
+        patch && typeof patch === 'object' ? patch : {};
+
+      const updated = context.room.updateSettings(context.playerId, safePatch);
+      if (!updated) {
+        reply?.({ ok: false, error: 'Could not update settings.' });
+        return;
+      }
+
+      broadcastRoomState(context.room.code);
+      reply?.({ ok: true, data: updated });
+    });
+
+    socket.on(EVENTS.GAME_START, (ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+
+      if (!context.room.isHost(context.playerId)) {
+        reply?.({ ok: false, error: 'Only the host can start the game.' });
+        return;
+      }
+
+      if (context.room.playerCount < GAME_CONFIG.MIN_PLAYERS_TO_START) {
+        reply?.({
+          ok: false,
+          error: `Need at least ${GAME_CONFIG.MIN_PLAYERS_TO_START} players to start.`,
+        });
+        return;
+      }
+
+      reply?.({
+        ok: false,
+        error: 'Game loop starts in Milestone 4 — lobby sync is ready!',
+        code: 'NOT_IMPLEMENTED',
+      });
+    });
+
+    socket.on('disconnect', () => {
+      settingsRateLimiter.clear(socket.id);
+      handleLeave(socket);
+    });
+  });
+
+  async function close(): Promise<void> {
+    roomManager.dispose();
+    await new Promise<void>((resolve) => {
+      io.close(() => {
+        if (httpServer.listening) {
+          httpServer.close(() => resolve());
+        } else {
+          resolve();
+        }
+      });
+    });
+  }
+
+  return { app, httpServer, io, roomManager, close };
+}
