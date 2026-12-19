@@ -1,17 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   GAME_CONFIG,
   parseCustomWords,
+  type DrawingCommand,
   type RoomSettings,
   type RoomSnapshot,
+  type StrokeChunkPayload,
 } from '@terivobatein/shared';
-import { AvatarSvg, CrownIcon } from './AvatarSvg';
+import { AvatarSvg, CrownIcon, PencilIcon } from './AvatarSvg';
+import { DrawingBoard, type DrawingBoardHandle } from './DrawingBoard';
 
 interface LobbyViewProps {
   room: RoomSnapshot;
   playerId: string;
   notice: { message: string; tone: 'info' | 'warn' } | null;
   error: string | null;
+  drawingBoardRef: RefObject<DrawingBoardHandle | null>;
+  initialDrawingCommands: DrawingCommand[];
+  onStrokeChunk: (chunk: StrokeChunkPayload) => void;
+  onDrawClear: () => void;
+  onDrawUndo: () => void;
   onUpdateSettings: (patch: Partial<RoomSettings>) => void;
   onStartGame: () => void;
   onLeaveRoom: () => void;
@@ -22,12 +30,19 @@ export function LobbyView({
   playerId,
   notice,
   error,
+  drawingBoardRef,
+  initialDrawingCommands,
+  onStrokeChunk,
+  onDrawClear,
+  onDrawUndo,
   onUpdateSettings,
   onStartGame,
   onLeaveRoom,
 }: LobbyViewProps) {
   const me = room.players.find((p) => p.id === playerId);
   const isHost = Boolean(me?.isHost);
+  const canDraw = room.turnDrawerId !== null && room.turnDrawerId === playerId;
+  const activeDrawer = room.players.find((p) => p.id === room.turnDrawerId);
   const canStart = room.players.length >= GAME_CONFIG.MIN_PLAYERS_TO_START;
 
   const [copiedCode, setCopiedCode] = useState(false);
@@ -136,6 +151,25 @@ export function LobbyView({
         </div>
       )}
 
+      <section className="card canvas-panel">
+        <div className="panel-header">
+          <h2>Shared Canvas</h2>
+          <span className={`role-badge ${canDraw ? 'is-host' : ''}`}>
+            {canDraw ? 'Your brush (host preview)' : `Watching ${activeDrawer?.name ?? 'host'}`}
+          </span>
+        </div>
+        <DrawingBoard
+          key={room.code}
+          ref={drawingBoardRef}
+          canDraw={canDraw}
+          drawerName={activeDrawer?.name ?? 'the host'}
+          initialCommands={initialDrawingCommands}
+          onStrokeChunk={onStrokeChunk}
+          onClear={onDrawClear}
+          onUndo={onDrawUndo}
+        />
+      </section>
+
       <div className="lobby-grid">
         <section className="card players-panel">
           <div className="panel-header">
@@ -161,11 +195,18 @@ export function LobbyView({
                     {player.isHost ? 'Host' : 'Player'}
                   </span>
                 </div>
-                {player.isHost && (
-                  <span className="host-crown" title="Host">
-                    <CrownIcon size={20} />
-                  </span>
-                )}
+                <div className="player-badges">
+                  {player.id === room.turnDrawerId && (
+                    <span className="drawer-pencil" title="Active drawer">
+                      <PencilIcon size={18} />
+                    </span>
+                  )}
+                  {player.isHost && (
+                    <span className="host-crown" title="Host">
+                      <CrownIcon size={20} />
+                    </span>
+                  )}
+                </div>
               </li>
             ))}
 

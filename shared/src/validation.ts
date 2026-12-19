@@ -4,7 +4,9 @@ import type {
   AvatarConfig,
   AvatarEyes,
   AvatarMouth,
+  DrawPoint,
   RoomSettings,
+  StrokeChunkPayload,
 } from './types.js';
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -167,4 +169,72 @@ export function sanitizeAvatar(raw: unknown): AvatarConfig {
       : fallback.accessory;
 
   return { color, eyes, mouth, accessory };
+}
+
+export function clampPoint(point: unknown): DrawPoint | null {
+  if (!point || typeof point !== 'object') return null;
+  const candidate = point as { x?: unknown; y?: unknown };
+  if (typeof candidate.x !== 'number' || typeof candidate.y !== 'number') return null;
+  if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) return null;
+
+  const x = Math.min(GAME_CONFIG.CANVAS_WIDTH, Math.max(0, Math.round(candidate.x * 10) / 10));
+  const y = Math.min(GAME_CONFIG.CANVAS_HEIGHT, Math.max(0, Math.round(candidate.y * 10) / 10));
+  return { x, y };
+}
+
+export function isAllowedBrushColor(color: unknown): color is string {
+  if (typeof color !== 'string') return false;
+  const upper = color.toUpperCase();
+  return (GAME_CONFIG.COLOR_PALETTE as readonly string[]).some(
+    (entry) => entry.toUpperCase() === upper,
+  );
+}
+
+export function isAllowedBrushSize(size: unknown): size is number {
+  if (typeof size !== 'number' || !Number.isFinite(size)) return false;
+  return (GAME_CONFIG.BRUSH_SIZES as readonly number[]).includes(size);
+}
+
+export function sanitizeStrokeChunk(raw: unknown): StrokeChunkPayload | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Partial<StrokeChunkPayload>;
+
+  if (
+    typeof candidate.id !== 'string' ||
+    candidate.id.length === 0 ||
+    candidate.id.length > GAME_CONFIG.MAX_STROKE_ID_LENGTH
+  ) {
+    return null;
+  }
+
+  const isEraser = candidate.isEraser === true;
+  const color = isEraser
+    ? '#FFFFFF'
+    : isAllowedBrushColor(candidate.color)
+      ? candidate.color.toUpperCase()
+      : null;
+  if (!color) return null;
+
+  if (!isAllowedBrushSize(candidate.size)) return null;
+
+  if (!Array.isArray(candidate.points) || candidate.points.length === 0) {
+    return null;
+  }
+
+  const points: DrawPoint[] = [];
+  const limit = Math.min(candidate.points.length, GAME_CONFIG.MAX_POINTS_PER_STROKE_CHUNK);
+  for (let i = 0; i < limit; i += 1) {
+    const pt = clampPoint(candidate.points[i]);
+    if (pt) points.push(pt);
+  }
+  if (points.length === 0) return null;
+
+  return {
+    id: candidate.id,
+    color,
+    size: candidate.size,
+    isEraser,
+    points,
+    done: candidate.done === true,
+  };
 }

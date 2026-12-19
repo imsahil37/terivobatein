@@ -10,6 +10,7 @@ import {
   normalizeRoomCode,
   sanitizeAvatar,
   sanitizeDisplayName,
+  sanitizeStrokeChunk,
   type ClientToServerEvents,
   type RoomSettings,
   type ServerToClientEvents,
@@ -46,6 +47,10 @@ export function createServerApp(options: ServerAppOptions = {}) {
   const settingsRateLimiter = new SlidingWindowRateLimiter(
     GAME_CONFIG.SETTINGS_RATE_LIMIT_WINDOW_MS,
     GAME_CONFIG.SETTINGS_RATE_LIMIT_MAX_UPDATES,
+  );
+  const drawRateLimiter = new SlidingWindowRateLimiter(
+    GAME_CONFIG.DRAW_RATE_LIMIT_WINDOW_MS,
+    GAME_CONFIG.DRAW_RATE_LIMIT_MAX_EVENTS,
   );
 
   app.get('/healthz', (_req, res) => {
@@ -120,13 +125,16 @@ export function createServerApp(options: ServerAppOptions = {}) {
 
       void socket.join(room.code);
       const snapshot = room.getSnapshot();
+      const drawingCommands = room.drawingLog.getCommands();
       socket.emit(EVENTS.ROOM_STATE, snapshot);
+      socket.emit(EVENTS.DRAW_SYNC, { commands: drawingCommands });
       ack({
         ok: true,
         data: {
           room: snapshot,
           playerId: player.id,
           sessionToken: player.sessionToken,
+          drawingCommands,
         },
       });
     });
@@ -180,7 +188,9 @@ export function createServerApp(options: ServerAppOptions = {}) {
 
       void socket.join(result.room.code);
       const snapshot = result.room.getSnapshot();
+      const drawingCommands = result.room.drawingLog.getCommands();
       io.to(result.room.code).emit(EVENTS.ROOM_STATE, snapshot);
+      socket.emit(EVENTS.DRAW_SYNC, { commands: drawingCommands });
       socket.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
         message: `${result.player.name} joined the lobby.`,
         tone: 'info',
@@ -191,6 +201,7 @@ export function createServerApp(options: ServerAppOptions = {}) {
           room: snapshot,
           playerId: result.player.id,
           sessionToken: result.player.sessionToken,
+          drawingCommands,
         },
       });
     });
@@ -233,6 +244,60 @@ export function createServerApp(options: ServerAppOptions = {}) {
       reply?.({ ok: true, data: updated });
     });
 
+    socket.on(EVENTS.DRAW_STROKE_CHUNK, (rawChunk) => {
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context || !context.room.canDraw(context.playerId)) return;
+      if (!drawRateLimiter.allow(socket.id)) return;
+
+      const sanitized = sanitizeStrokeChunk(rawChunk);
+      if (!sanitized) return;
+
+      const accepted = context.room.drawingLog.appendStrokeChunk(sanitized);
+      if (!accepted) return;
+
+      socket.to(context.room.code).emit(EVENTS.DRAW_STROKE_CHUNK, accepted);
+    });
+
+    socket.on(EVENTS.DRAW_CLEAR, (ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+      if (!context.room.canDraw(context.playerId)) {
+        reply?.({ ok: false, error: 'Only the current drawer can clear the canvas.' });
+        return;
+      }
+
+      const cmd = context.room.drawingLog.clear();
+      if (cmd) {
+        io.to(context.room.code).emit(EVENTS.DRAW_CLEAR, cmd);
+      }
+      reply?.({ ok: true });
+    });
+
+    socket.on(EVENTS.DRAW_UNDO, (ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+      if (!context.room.canDraw(context.playerId)) {
+        reply?.({ ok: false, error: 'Only the current drawer can undo.' });
+        return;
+      }
+
+      const removed = context.room.drawingLog.undo();
+      if (removed) {
+        io.to(context.room.code).emit(EVENTS.DRAW_SYNC, {
+          commands: context.room.drawingLog.getCommands(),
+        });
+      }
+      reply?.({ ok: true });
+    });
+
     socket.on(EVENTS.GAME_START, (ack) => {
       const reply = typeof ack === 'function' ? ack : undefined;
       const context = roomManager.getRoomForSocket(socket.id);
@@ -263,6 +328,7 @@ export function createServerApp(options: ServerAppOptions = {}) {
 
     socket.on('disconnect', () => {
       settingsRateLimiter.clear(socket.id);
+      drawRateLimiter.clear(socket.id);
       handleLeave(socket);
     });
   });

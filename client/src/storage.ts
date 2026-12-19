@@ -4,6 +4,7 @@ const KEYS = {
   displayName: 'terivobatein:name',
   avatar: 'terivobatein:avatar',
   sessionToken: 'terivobatein:session',
+  activeRoom: 'terivobatein:active_room',
 } as const;
 
 export function loadDisplayName(): string {
@@ -60,6 +61,31 @@ export function getOrCreateSessionToken(): string {
 export function saveSessionToken(token: string): void {
   try {
     localStorage.setItem(KEYS.sessionToken, token);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadActiveRoomCode(): string | null {
+  try {
+    const raw = sessionStorage.getItem(KEYS.activeRoom);
+    return raw && raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveRoomCode(code: string): void {
+  try {
+    sessionStorage.setItem(KEYS.activeRoom, code);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearActiveRoomCode(): void {
+  try {
+    sessionStorage.removeItem(KEYS.activeRoom);
   } catch {
     // ignore storage errors
   }

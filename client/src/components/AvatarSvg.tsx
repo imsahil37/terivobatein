@@ -146,3 +146,26 @@ export function CrownIcon({ size = 18 }: { size?: number }) {
     </svg>
   );
 }
+
+export function PencilIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-label="Drawing"
+      role="img"
+      className="pencil-icon"
+    >
+      <path
+        d="M4 17 L15 6 L19 10 L8 21 L3 22 Z"
+        fill="#4DABF7"
+        stroke="#1F2329"
+        strokeWidth="1.8"
+        strokeLinejoin="round"
+      />
+      <path d="M13 8 L17 12" stroke="#1F2329" strokeWidth="1.6" />
+      <path d="M3 22 L4 17 L8 21 Z" fill="#FFD43B" stroke="#1F2329" strokeWidth="1.5" strokeLinejoin="round" />
+    </svg>
+  );
+}

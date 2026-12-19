@@ -10,6 +10,8 @@ import {
   type RoomSnapshot,
 } from '@terivobatein/shared';
 
+import { DrawingLog } from './DrawingLog.js';
+
 export interface PlayerRecord {
   id: string;
   sessionToken: string;
@@ -30,6 +32,7 @@ export class Room {
   hostId: string | null = null;
   round = 0;
   turnDrawerId: string | null = null;
+  readonly drawingLog = new DrawingLog();
 
   private readonly players = new Map<string, PlayerRecord>();
 
@@ -52,6 +55,23 @@ export class Room {
 
   isHost(playerId: string): boolean {
     return this.hostId === playerId;
+  }
+
+  /**
+   * Who is allowed to draw right now.
+   * During LOBBY (before Milestone 4's game loop), the host holds the brush
+   * so canvas sync can be used and tested with strict server-side gating.
+   */
+  getActiveDrawerId(): string | null {
+    if (this.phase === 'LOBBY') {
+      return this.hostId;
+    }
+    return this.turnDrawerId;
+  }
+
+  canDraw(playerId: string): boolean {
+    const active = this.getActiveDrawerId();
+    return active !== null && active === playerId;
   }
 
   addPlayer(params: {
@@ -83,6 +103,9 @@ export class Room {
     if (!this.hostId) {
       this.hostId = id;
     }
+    if (this.phase === 'LOBBY') {
+      this.turnDrawerId = this.hostId;
+    }
 
     return record;
   }
@@ -103,6 +126,9 @@ export class Room {
         newHostId = next.id;
       } else {
         this.hostId = null;
+      }
+      if (this.phase === 'LOBBY') {
+        this.turnDrawerId = this.hostId;
       }
     }
 
@@ -141,7 +167,7 @@ export class Room {
       customWordCount: parseCustomWords(this.settings.customWordsRaw).length,
       round: this.round,
       totalRounds: this.settings.rounds,
-      turnDrawerId: this.turnDrawerId,
+      turnDrawerId: this.getActiveDrawerId(),
     };
   }
 }

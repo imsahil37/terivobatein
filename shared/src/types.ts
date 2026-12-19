@@ -52,10 +52,45 @@ export interface RoomSnapshot {
   turnDrawerId: string | null;
 }
 
+export interface DrawPoint {
+  x: number;
+  y: number;
+}
+
+export interface StrokeCommand {
+  type: 'stroke';
+  id: string;
+  color: string;
+  size: number;
+  isEraser: boolean;
+  points: DrawPoint[];
+}
+
+export interface ClearCommand {
+  type: 'clear';
+  id: string;
+}
+
+export type DrawingCommand = StrokeCommand | ClearCommand;
+
+export interface StrokeChunkPayload {
+  id: string;
+  color: string;
+  size: number;
+  isEraser: boolean;
+  points: DrawPoint[];
+  done?: boolean;
+}
+
+export interface DrawSyncPayload {
+  commands: DrawingCommand[];
+}
+
 export interface JoinRoomSuccess {
   room: RoomSnapshot;
   playerId: string;
   sessionToken: string;
+  drawingCommands: DrawingCommand[];
 }
 
 export type SocketAck<T = void> =
@@ -71,6 +106,10 @@ export const EVENTS = {
   ROOM_ERROR: 'room:error',
   ROOM_NOTICE: 'room:notice',
   GAME_START: 'game:start',
+  DRAW_STROKE_CHUNK: 'draw:stroke_chunk',
+  DRAW_CLEAR: 'draw:clear',
+  DRAW_UNDO: 'draw:undo',
+  DRAW_SYNC: 'draw:sync',
 } as const;
 
 export interface CreateRoomPayload {
@@ -101,10 +140,16 @@ export interface ClientToServerEvents {
     ack?: (response: SocketAck<RoomSettings>) => void,
   ) => void;
   [EVENTS.GAME_START]: (ack?: (response: SocketAck) => void) => void;
+  [EVENTS.DRAW_STROKE_CHUNK]: (payload: StrokeChunkPayload) => void;
+  [EVENTS.DRAW_CLEAR]: (ack?: (response: SocketAck) => void) => void;
+  [EVENTS.DRAW_UNDO]: (ack?: (response: SocketAck) => void) => void;
 }
 
 export interface ServerToClientEvents {
   [EVENTS.ROOM_STATE]: (snapshot: RoomSnapshot) => void;
   [EVENTS.ROOM_NOTICE]: (payload: { message: string; tone?: 'info' | 'warn' }) => void;
   [EVENTS.ROOM_ERROR]: (payload: { message: string }) => void;
+  [EVENTS.DRAW_STROKE_CHUNK]: (payload: StrokeChunkPayload) => void;
+  [EVENTS.DRAW_CLEAR]: (command: ClearCommand) => void;
+  [EVENTS.DRAW_SYNC]: (payload: DrawSyncPayload) => void;
 }
