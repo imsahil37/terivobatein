@@ -1,7 +1,9 @@
 import {
+  AudioPresets,
   Room,
   RoomEvent,
   Track,
+  type AudioCaptureOptions,
   type Participant,
   type RemoteTrack,
   type RemoteTrackPublication,
@@ -13,6 +15,24 @@ import type {
   VoiceParticipantState,
   VoiceProvider,
 } from './VoiceProvider';
+
+const SPEECH_CAPTURE_OPTIONS: AudioCaptureOptions = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+  channelCount: 1,
+  voiceIsolation: true,
+};
+
+function stopAndRemoveAudioElement(el: HTMLAudioElement): void {
+  try {
+    el.pause();
+    el.srcObject = null;
+  } catch {
+    // ignore
+  }
+  el.remove();
+}
 
 export class LiveKitVoiceProvider implements VoiceProvider {
   private room: Room | null = null;
@@ -43,6 +63,12 @@ export class LiveKitVoiceProvider implements VoiceProvider {
     this.setState('connecting');
 
     try {
+      // Remove any orphaned audio containers left over from prior sessions
+      document.querySelectorAll('[data-voice-audio-container="true"]').forEach((node) => {
+        node.querySelectorAll('audio').forEach((el) => stopAndRemoveAudioElement(el));
+        node.remove();
+      });
+
       const response = await fetch('/api/voice-token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -59,11 +85,14 @@ export class LiveKitVoiceProvider implements VoiceProvider {
       const room = new Room({
         adaptiveStream: false,
         dynacast: false,
-        audioCaptureDefaults: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+        // Use speech preset + DTX instead of LiveKit's default music preset
+        // to cut silence/speaker bleed and reduce acoustic echo on laptops.
+        publishDefaults: {
+          audioPreset: AudioPresets.speech,
+          dtx: true,
+          red: true,
         },
+        audioCaptureDefaults: SPEECH_CAPTURE_OPTIONS,
       });
       this.room = room;
       this.bindRoomEvents(room);
@@ -71,11 +100,17 @@ export class LiveKitVoiceProvider implements VoiceProvider {
       await room.connect(body.url, body.token, { autoSubscribe: true });
 
       // Trigger mic prompt directly inside user gesture (important for iOS Safari)
-      await room.localParticipant.setMicrophoneEnabled(true, {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      });
+      try {
+        await room.localParticipant.setMicrophoneEnabled(true, SPEECH_CAPTURE_OPTIONS);
+      } catch {
+        // Fallback without experimental voiceIsolation if a browser rejects it
+        await room.localParticipant.setMicrophoneEnabled(true, {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        });
+      }
 
       // Ensure remote audio playback starts cleanly on mobile browsers
       await room.startAudio().catch(() => {});
@@ -156,11 +191,21 @@ export class LiveKitVoiceProvider implements VoiceProvider {
       RoomEvent.TrackSubscribed,
       (track: RemoteTrack, _pub: RemoteTrackPublication, participant) => {
         if (track.kind !== Track.Kind.Audio) return;
+        // Never attach or play back our own local audio track (prevents self-echo)
+        if (participant.isLocal || participant.identity === room.localParticipant.identity) {
+          return;
+        }
         const container = this.ensureAudioContainer();
         const existing = this.audioElements.get(participant.identity);
         if (existing) {
-          existing.remove();
+          track.detach(existing);
+          stopAndRemoveAudioElement(existing);
         }
+        // Also ensure no duplicate element exists in the container for this participant
+        container
+          .querySelectorAll(`audio[data-identity="${CSS.escape(participant.identity)}"]`)
+          .forEach((dup) => stopAndRemoveAudioElement(dup as HTMLAudioElement));
+
         const el = track.attach() as HTMLAudioElement;
         el.autoplay = true;
         el.setAttribute('playsinline', 'true');
@@ -175,8 +220,12 @@ export class LiveKitVoiceProvider implements VoiceProvider {
 
     room.on(RoomEvent.TrackUnsubscribed, (track, _pub, participant) => {
       if (track.kind !== Track.Kind.Audio) return;
-      track.detach().forEach((el) => el.remove());
-      this.audioElements.delete(participant.identity);
+      track.detach().forEach((el) => stopAndRemoveAudioElement(el as HTMLAudioElement));
+      const existing = this.audioElements.get(participant.identity);
+      if (existing) {
+        stopAndRemoveAudioElement(existing);
+        this.audioElements.delete(participant.identity);
+      }
       this.emitParticipants();
     });
 
@@ -184,7 +233,7 @@ export class LiveKitVoiceProvider implements VoiceProvider {
     room.on(RoomEvent.ParticipantDisconnected, (participant) => {
       const el = this.audioElements.get(participant.identity);
       if (el) {
-        el.remove();
+        stopAndRemoveAudioElement(el);
         this.audioElements.delete(participant.identity);
       }
       this.speakingIds.delete(participant.identity);
@@ -221,10 +270,11 @@ export class LiveKitVoiceProvider implements VoiceProvider {
       await room.disconnect().catch(() => {});
     }
     for (const el of this.audioElements.values()) {
-      el.remove();
+      stopAndRemoveAudioElement(el);
     }
     this.audioElements.clear();
     if (this.audioContainer) {
+      this.audioContainer.querySelectorAll('audio').forEach((el) => stopAndRemoveAudioElement(el));
       this.audioContainer.remove();
       this.audioContainer = null;
     }

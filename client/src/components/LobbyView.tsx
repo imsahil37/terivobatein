@@ -177,19 +177,19 @@ export function LobbyView({
             {copiedLink ? 'Link Copied!' : 'Copy Link'}
           </button>
         </div>
-
-        <div className="lobby-voice-slot">
-          <VoiceControls
-            state={voiceState}
-            muted={voiceMuted}
-            autoMuted={voiceAutoMuted}
-            error={voiceError}
-            onJoin={onJoinVoice}
-            onLeave={onLeaveVoice}
-            onToggleMute={onToggleVoiceMute}
-          />
-        </div>
       </header>
+
+      <VoiceControls
+        prominent
+        state={voiceState}
+        muted={voiceMuted}
+        autoMuted={voiceAutoMuted}
+        error={voiceError}
+        participantCount={voiceParticipants.length}
+        onJoin={onJoinVoice}
+        onLeave={onLeaveVoice}
+        onToggleMute={onToggleVoiceMute}
+      />
 
       {(notice || error) && (
         <div

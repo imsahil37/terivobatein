@@ -1971,3 +1971,106 @@ select:disabled,
     width: 100%;
   }
 }
+
+/* ===== Prominent Voice Chat Banner & Icon Buttons ===== */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.icon-btn svg {
+  flex-shrink: 0;
+}
+
+.voice-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 2px solid #bac8ff;
+  background: linear-gradient(135deg, #ffffff 0%, #f4f7ff 100%);
+}
+
+.voice-banner.is-connected {
+  border-color: #8ce99a;
+  background: linear-gradient(135deg, #ffffff 0%, #ebfbee 100%);
+}
+
+.voice-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.voice-banner-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #edf2ff;
+  color: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voice-banner-icon.is-live {
+  background: #d3f9d8;
+  color: #2b8a3e;
+  box-shadow: 0 0 0 4px rgba(64, 192, 87, 0.18);
+}
+
+.voice-banner-icon.is-muted {
+  background: #ffe3e3;
+  color: #c92a2a;
+}
+
+.voice-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.voice-banner-text strong {
+  font-size: 0.98rem;
+  color: var(--text);
+}
+
+.voice-banner-text span {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.voice-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.voice-banner-error {
+  flex-basis: 100%;
+}
+
+@media (max-width: 600px) {
+  .voice-banner {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .voice-banner-actions,
+  .voice-banner-actions .voice-join-btn,
+  .voice-banner-actions .voice-active-group {
+    width: 100%;
+  }
+
+  .voice-banner-actions .voice-active-group .btn {
+    flex: 1;
+  }
+}
