@@ -24,6 +24,8 @@ interface LobbyViewProps {
   onDrawUndo: () => void;
   onUpdateSettings: (patch: Partial<RoomSettings>) => void;
   onStartGame: () => void;
+  onVoteKick: (targetId: string) => void;
+  onHostKick: (targetId: string) => void;
   onLeaveRoom: () => void;
 }
 
@@ -40,6 +42,8 @@ export function LobbyView({
   onDrawUndo,
   onUpdateSettings,
   onStartGame,
+  onVoteKick,
+  onHostKick,
   onLeaveRoom,
 }: LobbyViewProps) {
   const me = room.players.find((p) => p.id === playerId);
@@ -184,35 +188,69 @@ export function LobbyView({
           </div>
 
           <ul className="player-list" data-testid="player-list">
-            {room.players.map((player) => (
-              <li
-                key={player.id}
-                className={`player-row ${player.id === playerId ? 'is-me' : ''}`}
-              >
-                <AvatarSvg avatar={player.avatar} size={42} />
-                <div className="player-meta">
-                  <span className="player-name">
-                    {player.name}
-                    {player.id === playerId && <span className="you-tag"> (you)</span>}
-                  </span>
-                  <span className="player-sub">
-                    {player.isHost ? 'Host' : 'Player'}
-                  </span>
-                </div>
-                <div className="player-badges">
-                  {player.id === room.turnDrawerId && (
-                    <span className="drawer-pencil" title="Active drawer">
-                      <PencilIcon size={18} />
+            {room.players.map((player) => {
+              const votes = room.kickVotes[player.id] ?? 0;
+              const canVoteKick =
+                !isHost && player.id !== playerId && room.players.filter((p) => p.connected).length >= 3;
+              const canHostKick = isHost && player.id !== playerId;
+              return (
+                <li
+                  key={player.id}
+                  className={`player-row ${player.id === playerId ? 'is-me' : ''} ${
+                    !player.connected ? 'is-offline' : ''
+                  }`}
+                >
+                  <AvatarSvg avatar={player.avatar} size={42} />
+                  <div className="player-meta">
+                    <span className="player-name">
+                      {player.name}
+                      {player.id === playerId && <span className="you-tag"> (you)</span>}
                     </span>
-                  )}
-                  {player.isHost && (
-                    <span className="host-crown" title="Host">
-                      <CrownIcon size={20} />
+                    <span className="player-sub">
+                      {!player.connected
+                        ? 'Reconnecting...'
+                        : player.isHost
+                          ? 'Host'
+                          : 'Player'}
                     </span>
-                  )}
-                </div>
-              </li>
-            ))}
+                  </div>
+                  <div className="player-badges">
+                    {player.id === room.turnDrawerId && (
+                      <span className="drawer-pencil" title="Active drawer">
+                        <PencilIcon size={18} />
+                      </span>
+                    )}
+                    {player.isHost && (
+                      <span className="host-crown" title="Host">
+                        <CrownIcon size={20} />
+                      </span>
+                    )}
+                    {canHostKick && (
+                      <button
+                        type="button"
+                        className="kick-btn"
+                        title={`Kick ${player.name}`}
+                        data-testid={`kick-btn-${player.id}`}
+                        onClick={() => onHostKick(player.id)}
+                      >
+                        Kick
+                      </button>
+                    )}
+                    {canVoteKick && (
+                      <button
+                        type="button"
+                        className="kick-btn is-vote"
+                        title={`Vote to kick ${player.name}`}
+                        data-testid={`votekick-btn-${player.id}`}
+                        onClick={() => onVoteKick(player.id)}
+                      >
+                        {votes > 0 ? `${votes}/${room.kickVotesNeeded}` : 'Vote'}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
 
             {Array.from({ length: emptySlots }).map((_, index) => (
               <li key={`empty-${index}`} className="player-row is-empty">

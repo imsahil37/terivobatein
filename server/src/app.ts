@@ -27,6 +27,7 @@ export interface ServerAppOptions {
   corsOrigin?: string | string[] | boolean;
   clientDistPath?: string;
   roomTimings?: Partial<RoomTimingConfig>;
+  emptyRoomTtlMs?: number;
 }
 
 export function createServerApp(options: ServerAppOptions = {}) {
@@ -51,6 +52,7 @@ export function createServerApp(options: ServerAppOptions = {}) {
   const roomManager = new RoomManager({
     wordService,
     timings: options.roomTimings,
+    emptyRoomTtlMs: options.emptyRoomTtlMs,
     callbacks: {
       onStateChange: (room) => {
         io.to(room.code).emit(EVENTS.ROOM_STATE, room.getSnapshot());
@@ -75,6 +77,46 @@ export function createServerApp(options: ServerAppOptions = {}) {
           io.to(sid).emit(EVENTS.CHAT_MESSAGE, message);
         }
       },
+      onPlayerKicked: (room, player, reason) => {
+        if (player.socketId) {
+          roomManager.dropSocketMapping(player.socketId);
+          const targetSocket = io.sockets.sockets.get(player.socketId);
+          if (targetSocket) {
+            targetSocket.emit(EVENTS.ROOM_KICKED, { reason });
+            void targetSocket.leave(room.code);
+          }
+        }
+        roomManager.checkAndScheduleCleanup(room.code);
+      },
+      onSeatExpired: (room, player, newHostId) => {
+        if (room.isEmpty) {
+          roomManager.checkAndScheduleCleanup(room.code);
+          return;
+        }
+        if (newHostId) {
+          const nextHost = room.getPlayer(newHostId);
+          if (nextHost) {
+            const text = `${player.name} disconnected. ${nextHost.name} is now the host.`;
+            io.to(room.code).emit(EVENTS.ROOM_NOTICE, { message: text, tone: 'info' });
+            io.to(room.code).emit(EVENTS.CHAT_MESSAGE, {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+              kind: 'system',
+              text,
+              timestamp: Date.now(),
+            });
+          }
+        } else {
+          const text = `${player.name} disconnected.`;
+          io.to(room.code).emit(EVENTS.ROOM_NOTICE, { message: text, tone: 'info' });
+          io.to(room.code).emit(EVENTS.CHAT_MESSAGE, {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            kind: 'system',
+            text,
+            timestamp: Date.now(),
+          });
+        }
+        io.to(room.code).emit(EVENTS.ROOM_STATE, room.getSnapshot());
+      },
     },
   });
   const settingsRateLimiter = new SlidingWindowRateLimiter(
@@ -88,6 +130,10 @@ export function createServerApp(options: ServerAppOptions = {}) {
   const chatRateLimiter = new SlidingWindowRateLimiter(
     GAME_CONFIG.CHAT_RATE_LIMIT_WINDOW_MS,
     GAME_CONFIG.CHAT_RATE_LIMIT_MAX_MESSAGES,
+  );
+  const kickRateLimiter = new SlidingWindowRateLimiter(
+    GAME_CONFIG.KICK_RATE_LIMIT_WINDOW_MS,
+    GAME_CONFIG.KICK_RATE_LIMIT_MAX_ACTIONS,
   );
 
   app.get('/healthz', (_req, res) => {
@@ -243,14 +289,17 @@ export function createServerApp(options: ServerAppOptions = {}) {
       io.to(result.room.code).emit(EVENTS.ROOM_STATE, snapshot);
       socket.emit(EVENTS.DRAW_SYNC, { commands: drawingCommands });
       result.room.sendPrivateStateTo(result.player);
+      const joinMsg = result.reconnected
+        ? `${result.player.name} reconnected.`
+        : `${result.player.name} joined the ${result.room.phase === 'LOBBY' ? 'lobby' : 'game'}.`;
       socket.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
-        message: `${result.player.name} joined the lobby.`,
+        message: joinMsg,
         tone: 'info',
       });
       io.to(result.room.code).emit(EVENTS.CHAT_MESSAGE, {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         kind: 'system',
-        text: `${result.player.name} joined the room.`,
+        text: joinMsg,
         timestamp: Date.now(),
       });
       ack({
@@ -260,6 +309,7 @@ export function createServerApp(options: ServerAppOptions = {}) {
           playerId: result.player.id,
           sessionToken: result.player.sessionToken,
           drawingCommands,
+          reconnected: result.reconnected,
         },
       });
     });
@@ -441,11 +491,56 @@ export function createServerApp(options: ServerAppOptions = {}) {
       reply?.({ ok: true });
     });
 
+    socket.on(EVENTS.ROOM_VOTE_KICK, (payload, ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+      if (!kickRateLimiter.allow(socket.id)) {
+        reply?.({ ok: false, error: 'Slow down! Too many kick votes.' });
+        return;
+      }
+      const targetId = typeof payload?.targetId === 'string' ? payload.targetId : '';
+      const result = context.room.voteKick(context.playerId, targetId);
+      if (!result.ok) {
+        reply?.({ ok: false, error: result.error });
+        return;
+      }
+      reply?.({ ok: true });
+    });
+
+    socket.on(EVENTS.ROOM_HOST_KICK, (payload, ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+      if (!kickRateLimiter.allow(socket.id)) {
+        reply?.({ ok: false, error: 'Slow down!' });
+        return;
+      }
+      const targetId = typeof payload?.targetId === 'string' ? payload.targetId : '';
+      const result = context.room.hostKick(context.playerId, targetId);
+      if (!result.ok) {
+        reply?.({ ok: false, error: result.error });
+        return;
+      }
+      reply?.({ ok: true });
+    });
+
     socket.on('disconnect', () => {
       settingsRateLimiter.clear(socket.id);
       drawRateLimiter.clear(socket.id);
       chatRateLimiter.clear(socket.id);
-      handleLeave(socket);
+      kickRateLimiter.clear(socket.id);
+
+      const disconnected = roomManager.disconnectBySocket(socket.id);
+      if (disconnected && !disconnected.endedDrawerTurn && !disconnected.room.isEmpty) {
+        broadcastRoomState(disconnected.room.code);
+      }
     });
   });
 

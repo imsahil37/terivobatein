@@ -28,6 +28,8 @@ interface GameViewProps {
   onChooseWord: (index: number) => void;
   onReturnLobby: () => void;
   onSendChat: (text: string) => void;
+  onVoteKick: (targetId: string) => void;
+  onHostKick: (targetId: string) => void;
   onLeaveRoom: () => void;
 }
 
@@ -69,6 +71,8 @@ export function GameView({
   onChooseWord,
   onReturnLobby,
   onSendChat,
+  onVoteKick,
+  onHostKick,
   onLeaveRoom,
 }: GameViewProps) {
   const me = room.players.find((p) => p.id === playerId);
@@ -174,37 +178,67 @@ export function GameView({
             <span className="count-badge">{room.players.length}</span>
           </div>
           <ul className="player-list" data-testid="game-player-list">
-            {room.players.map((player) => (
-              <li
-                key={player.id}
-                className={`player-row ${player.id === playerId ? 'is-me' : ''} ${
-                  player.hasGuessed && room.phase === 'DRAWING' ? 'is-guessed' : ''
-                }`}
-                data-testid={`player-row-${player.id}`}
-              >
-                <span className="player-rank">#{player.rank}</span>
-                <AvatarSvg avatar={player.avatar} size={38} />
-                <div className="player-meta">
-                  <span className="player-name">
-                    {player.name}
-                    {player.id === playerId && <span className="you-tag"> (you)</span>}
-                  </span>
-                  <span className="player-score">{player.score} pts</span>
-                </div>
-                <div className="player-badges">
-                  {player.isDrawing && (
-                    <span className="drawer-pencil" title="Drawing">
-                      <PencilIcon size={17} />
+            {room.players.map((player) => {
+              const votes = room.kickVotes[player.id] ?? 0;
+              const canVoteKick =
+                !isHost && player.id !== playerId && room.players.filter((p) => p.connected).length >= 3;
+              const canHostKick = isHost && player.id !== playerId;
+              return (
+                <li
+                  key={player.id}
+                  className={`player-row ${player.id === playerId ? 'is-me' : ''} ${
+                    player.hasGuessed && room.phase === 'DRAWING' ? 'is-guessed' : ''
+                  } ${!player.connected ? 'is-offline' : ''}`}
+                  data-testid={`player-row-${player.id}`}
+                >
+                  <span className="player-rank">#{player.rank}</span>
+                  <AvatarSvg avatar={player.avatar} size={38} />
+                  <div className="player-meta">
+                    <span className="player-name">
+                      {player.name}
+                      {player.id === playerId && <span className="you-tag"> (you)</span>}
                     </span>
-                  )}
-                  {player.isHost && (
-                    <span className="host-crown" title="Host">
-                      <CrownIcon size={18} />
+                    <span className="player-score">
+                      {!player.connected ? 'Reconnecting...' : `${player.score} pts`}
                     </span>
-                  )}
-                </div>
-              </li>
-            ))}
+                  </div>
+                  <div className="player-badges">
+                    {player.isDrawing && (
+                      <span className="drawer-pencil" title="Drawing">
+                        <PencilIcon size={17} />
+                      </span>
+                    )}
+                    {player.isHost && (
+                      <span className="host-crown" title="Host">
+                        <CrownIcon size={18} />
+                      </span>
+                    )}
+                    {canHostKick && (
+                      <button
+                        type="button"
+                        className="kick-btn"
+                        title={`Kick ${player.name}`}
+                        data-testid={`kick-btn-${player.id}`}
+                        onClick={() => onHostKick(player.id)}
+                      >
+                        ✕
+                      </button>
+                    )}
+                    {canVoteKick && (
+                      <button
+                        type="button"
+                        className="kick-btn is-vote"
+                        title={`Vote to kick ${player.name}`}
+                        data-testid={`votekick-btn-${player.id}`}
+                        onClick={() => onVoteKick(player.id)}
+                      >
+                        {votes > 0 ? `${votes}/${room.kickVotesNeeded}` : '⚑'}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </section>
 

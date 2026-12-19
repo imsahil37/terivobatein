@@ -1264,3 +1264,36 @@ select:disabled,
     height: 300px;
   }
 }
+
+/* Reconnection & moderation (Milestone 5) */
+.player-row.is-offline {
+  opacity: 0.58;
+  border-style: dashed;
+  border-color: var(--border);
+}
+
+.kick-btn {
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid #ffa8a8;
+  background: #fff5f5;
+  color: #c92a2a;
+  cursor: pointer;
+}
+
+.kick-btn:hover {
+  background: #ffe3e3;
+}
+
+.kick-btn.is-vote {
+  border-color: #ffd43b;
+  background: #fff9db;
+  color: #8c6200;
+}
+
+.kick-btn.is-vote:hover {
+  background: #fff3bf;
+}

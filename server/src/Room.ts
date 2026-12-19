@@ -44,6 +44,7 @@ export interface RoomTimingConfig {
   firstGuessCapMs: number;
   turnEndMs: number;
   gameEndMs: number;
+  reconnectGraceMs: number;
   drawTimeOverrideMs?: number;
 }
 
@@ -55,6 +56,8 @@ export interface RoomCallbacks {
   onChatToAll: (room: Room, message: ChatMessage) => void;
   onChatToSocket: (socketId: string, message: ChatMessage) => void;
   onChatToSockets: (socketIds: string[], message: ChatMessage) => void;
+  onPlayerKicked?: (room: Room, player: PlayerRecord, reason: string) => void;
+  onSeatExpired?: (room: Room, player: PlayerRecord, newHostId: string | null) => void;
 }
 
 export function createDefaultRoomTimings(): RoomTimingConfig {
@@ -63,6 +66,7 @@ export function createDefaultRoomTimings(): RoomTimingConfig {
     firstGuessCapMs: GAME_CONFIG.FIRST_GUESS_CAP_SEC * 1000,
     turnEndMs: GAME_CONFIG.TURN_END_DURATION_SEC * 1000,
     gameEndMs: GAME_CONFIG.GAME_END_DURATION_SEC * 1000,
+    reconnectGraceMs: GAME_CONFIG.RECONNECT_GRACE_MS,
   };
 }
 
@@ -97,6 +101,7 @@ export class Room {
 
   // Game loop state
   private turnOrder: string[] = [];
+  private pendingNextRoundPlayers: string[] = [];
   private turnOrderIndex = 0;
   private usedWordsNormalized = new Set<string>();
   private wordChoices: string[] = [];
@@ -108,6 +113,11 @@ export class Room {
   private turnGuesserGains = new Map<string, number>();
   private revealedWord: string | null = null;
   private turnScores: TurnPlayerScore[] | null = null;
+
+  // Reconnection & moderation state
+  private readonly disconnectTimers = new Map<string, NodeJS.Timeout>();
+  private readonly kickVotes = new Map<string, Set<string>>();
+  private readonly kickedTokens = new Set<string>();
 
   private phaseTimer: NodeJS.Timeout | null = null;
   private hintTimers: NodeJS.Timeout[] = [];
@@ -131,8 +141,34 @@ export class Room {
     return this.players.size;
   }
 
+  get connectedPlayerCount(): number {
+    let count = 0;
+    for (const p of this.players.values()) {
+      if (p.connected) count += 1;
+    }
+    return count;
+  }
+
   get isEmpty(): boolean {
     return this.players.size === 0;
+  }
+
+  isTokenKicked(sessionToken: string | undefined): boolean {
+    return Boolean(sessionToken && this.kickedTokens.has(sessionToken));
+  }
+
+  findPlayerBySessionToken(sessionToken: string | undefined): PlayerRecord | undefined {
+    if (!sessionToken || sessionToken.length < 16) return undefined;
+    for (const player of this.players.values()) {
+      if (player.sessionToken === sessionToken) {
+        return player;
+      }
+    }
+    return undefined;
+  }
+
+  getKickVotesNeeded(): number {
+    return Math.max(2, Math.floor(this.connectedPlayerCount / 2) + 1);
   }
 
   isFull(): boolean {
@@ -195,9 +231,202 @@ export class Room {
     }
     if (this.phase === 'LOBBY') {
       this.turnDrawerId = this.hostId;
+    } else if (!this.turnOrder.includes(id) && !this.pendingNextRoundPlayers.includes(id)) {
+      // Mid-game joiners observe and guess now, and draw starting next round
+      this.pendingNextRoundPlayers.push(id);
     }
 
     return record;
+  }
+
+  reconnectPlayer(params: {
+    player: PlayerRecord;
+    socketId: string;
+    name: string;
+    avatar: AvatarConfig;
+  }): { player: PlayerRecord; previousSocketId: string; wasDisconnected: boolean } {
+    const { player } = params;
+    const wasDisconnected = !player.connected;
+    const previousSocketId = player.socketId;
+
+    this.cancelDisconnectTimer(player.id);
+    player.socketId = params.socketId;
+    player.connected = true;
+    player.name = params.name;
+    player.avatar = params.avatar;
+
+    return { player, previousSocketId, wasDisconnected };
+  }
+
+  /**
+   * Marks a player temporarily disconnected and holds their seat for `reconnectGraceMs`.
+   * If they were the active drawer, ends the current turn immediately with 0 drawer points
+   * so the rest of the room never stalls.
+   */
+  disconnectPlayer(playerId: string): { player: PlayerRecord; endedDrawerTurn: boolean } | null {
+    const player = this.players.get(playerId);
+    if (!player) return null;
+
+    const wasDrawer = this.turnDrawerId === playerId;
+    player.connected = false;
+    player.socketId = '';
+
+    let endedDrawerTurn = false;
+    if (
+      wasDrawer &&
+      (this.phase === 'CHOOSING_WORD' || this.phase === 'DRAWING')
+    ) {
+      endedDrawerTurn = true;
+      this.callbacks?.onChatToAll(
+        this,
+        makeChatMessage('system', `${player.name} disconnected. Ending their turn.`),
+      );
+      this.endTurn('drawer_left');
+    } else if (this.phase === 'DRAWING' && this.allNonDrawersGuessed()) {
+      this.endTurn('all_guessed');
+    }
+
+    this.cancelDisconnectTimer(playerId);
+    const timer = setTimeout(() => {
+      this.disconnectTimers.delete(playerId);
+      const current = this.players.get(playerId);
+      if (!current || current.connected) return;
+      const { removed, newHostId } = this.removePlayer(playerId);
+      if (removed) {
+        this.callbacks?.onSeatExpired?.(this, removed, newHostId);
+      }
+    }, this.timings.reconnectGraceMs);
+    timer.unref?.();
+    this.disconnectTimers.set(playerId, timer);
+
+    return { player, endedDrawerTurn };
+  }
+
+  voteKick(
+    voterId: string,
+    targetId: string,
+  ):
+    | { ok: true; kicked: PlayerRecord | null; votes: number; needed: number; newHostId: string | null }
+    | { ok: false; error: string } {
+    const voter = this.players.get(voterId);
+    const target = this.players.get(targetId);
+    if (!voter || !target) {
+      return { ok: false, error: 'Player not found.' };
+    }
+    if (!voter.connected) {
+      return { ok: false, error: 'You must be connected to vote.' };
+    }
+    if (voterId === targetId) {
+      return { ok: false, error: 'You cannot vote to kick yourself.' };
+    }
+    if (this.connectedPlayerCount < 3) {
+      return { ok: false, error: 'Need at least 3 players to vote kick.' };
+    }
+
+    let voters = this.kickVotes.get(targetId);
+    if (!voters) {
+      voters = new Set<string>();
+      this.kickVotes.set(targetId, voters);
+    }
+    const added = !voters.has(voterId);
+    voters.add(voterId);
+
+    const needed = this.getKickVotesNeeded();
+    const votes = this.countConnectedVotes(targetId);
+
+    if (votes >= needed) {
+      const result = this.kickPlayer(targetId, 'You were kicked from the room by player vote.');
+      if (result) {
+        this.callbacks?.onChatToAll(
+          this,
+          makeChatMessage('system', `${target.name} was kicked by vote (${votes}/${needed}).`),
+        );
+        this.callbacks?.onStateChange(this);
+        return { ok: true, kicked: result.removed, votes, needed, newHostId: result.newHostId };
+      }
+    }
+
+    if (added) {
+      this.callbacks?.onChatToAll(
+        this,
+        makeChatMessage('system', `${voter.name} voted to kick ${target.name} (${votes}/${needed}).`),
+      );
+      this.callbacks?.onStateChange(this);
+    }
+
+    return { ok: true, kicked: null, votes, needed, newHostId: null };
+  }
+
+  hostKick(
+    actorId: string,
+    targetId: string,
+  ):
+    | { ok: true; kicked: PlayerRecord; newHostId: string | null }
+    | { ok: false; error: string } {
+    if (!this.isHost(actorId)) {
+      return { ok: false, error: 'Only the host can kick players directly.' };
+    }
+    if (actorId === targetId) {
+      return { ok: false, error: 'You cannot kick yourself.' };
+    }
+    const target = this.players.get(targetId);
+    if (!target) {
+      return { ok: false, error: 'Player not found.' };
+    }
+
+    const result = this.kickPlayer(targetId, 'You were kicked from the room by the host.');
+    if (!result) {
+      return { ok: false, error: 'Could not kick player.' };
+    }
+
+    this.callbacks?.onChatToAll(
+      this,
+      makeChatMessage('system', `${target.name} was kicked by the host.`),
+    );
+    this.callbacks?.onStateChange(this);
+    return { ok: true, kicked: result.removed, newHostId: result.newHostId };
+  }
+
+  private kickPlayer(
+    targetId: string,
+    reason: string,
+  ): { removed: PlayerRecord; newHostId: string | null } | null {
+    const target = this.players.get(targetId);
+    if (!target) return null;
+
+    this.kickedTokens.add(target.sessionToken);
+    const snapshot = { ...target };
+    const { removed, newHostId } = this.removePlayer(targetId);
+    if (!removed) return null;
+
+    this.callbacks?.onPlayerKicked?.(this, snapshot, reason);
+    return { removed, newHostId };
+  }
+
+  private countConnectedVotes(targetId: string): number {
+    const voters = this.kickVotes.get(targetId);
+    if (!voters) return 0;
+    let count = 0;
+    for (const voterId of voters) {
+      const voter = this.players.get(voterId);
+      if (voter && voter.connected) count += 1;
+    }
+    return count;
+  }
+
+  private clearVotesFor(playerId: string): void {
+    this.kickVotes.delete(playerId);
+    for (const voters of this.kickVotes.values()) {
+      voters.delete(playerId);
+    }
+  }
+
+  private cancelDisconnectTimer(playerId: string): void {
+    const timer = this.disconnectTimers.get(playerId);
+    if (timer) {
+      clearTimeout(timer);
+      this.disconnectTimers.delete(playerId);
+    }
   }
 
   removePlayer(playerId: string): { removed: PlayerRecord | null; newHostId: string | null } {
@@ -206,8 +435,11 @@ export class Room {
       return { removed: null, newHostId: null };
     }
 
+    this.cancelDisconnectTimer(playerId);
+    this.clearVotesFor(playerId);
     const wasDrawer = this.turnDrawerId === playerId;
     this.players.delete(playerId);
+    this.pendingNextRoundPlayers = this.pendingNextRoundPlayers.filter((id) => id !== playerId);
 
     let newHostId: string | null = null;
     if (this.hostId === playerId) {
@@ -225,7 +457,7 @@ export class Room {
 
     // Handle active game interruptions
     if (this.phase !== 'LOBBY') {
-      if (this.players.size < GAME_CONFIG.MIN_PLAYERS_TO_START) {
+      if (this.players.size < GAME_CONFIG.MIN_PLAYERS_TO_START || this.connectedPlayerCount === 0) {
         this.callbacks?.onChatToAll(
           this,
           makeChatMessage('system', 'Not enough players left — returning to the lobby.'),
@@ -283,6 +515,7 @@ export class Room {
 
     this.usedWordsNormalized.clear();
     this.turnOrder = Array.from(this.players.keys());
+    this.pendingNextRoundPlayers = [];
     this.turnOrderIndex = 0;
     this.round = 1;
     this.turnScores = null;
@@ -407,6 +640,7 @@ export class Room {
     this.phase = 'LOBBY';
     this.round = 0;
     this.turnOrder = [];
+    this.pendingNextRoundPlayers = [];
     this.turnOrderIndex = 0;
     this.wordChoices = [];
     this.secretWord = null;
@@ -493,11 +727,21 @@ export class Room {
       revealedWord: this.phase === 'TURN_END' ? this.revealedWord : null,
       turnScores: this.phase === 'TURN_END' && this.turnScores ? [...this.turnScores] : null,
       firstGuessTriggered: this.firstGuessTriggered,
+      kickVotes: Object.fromEntries(
+        Array.from(this.kickVotes.keys())
+          .map((targetId) => [targetId, this.countConnectedVotes(targetId)] as const)
+          .filter(([, count]) => count > 0),
+      ),
+      kickVotesNeeded: this.getKickVotesNeeded(),
     };
   }
 
   dispose(): void {
     this.clearTimers();
+    for (const timer of this.disconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.disconnectTimers.clear();
   }
 
   private beginTurn(): void {
@@ -508,21 +752,32 @@ export class Room {
       return;
     }
 
-    // Advance past players who left
+    // Advance past players who left or are currently disconnected
     let nextDrawer: PlayerRecord | undefined;
     while (!nextDrawer) {
       if (this.turnOrderIndex >= this.turnOrder.length) {
         this.round += 1;
         this.turnOrderIndex = 0;
+        if (this.pendingNextRoundPlayers.length > 0) {
+          this.turnOrder.push(...this.pendingNextRoundPlayers);
+          this.pendingNextRoundPlayers = [];
+        }
         if (this.round > this.settings.rounds) {
           this.endGame();
           return;
         }
       }
       const candidateId = this.turnOrder[this.turnOrderIndex]!;
-      nextDrawer = this.players.get(candidateId);
-      if (!nextDrawer) {
+      const candidate = this.players.get(candidateId);
+      if (candidate && candidate.connected) {
+        nextDrawer = candidate;
+      } else {
         this.turnOrderIndex += 1;
+        // Guard against looping forever if all players are disconnected
+        if (this.connectedPlayerCount === 0) {
+          this.returnToLobby();
+          return;
+        }
       }
     }
 
@@ -696,6 +951,7 @@ export class Room {
     let guessed = 0;
     for (const player of this.players.values()) {
       if (player.id === this.turnDrawerId) continue;
+      if (!player.connected) continue;
       nonDrawers += 1;
       if (player.hasGuessed) guessed += 1;
     }

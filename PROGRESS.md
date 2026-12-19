@@ -85,6 +85,30 @@
   - `server/src/game-bot.test.ts`: scripted 3-player Socket.IO bot playing 2 full rounds (6 turns) verifying close-guess isolation, correct guess hiding, private chat isolation, auto-pick word timeout, zero-point drawer turn, exact rounded-average drawer points, zero word repeats, **zero secret-word leaks**, `GAME_END`, and auto-return to `LOBBY` with reset scores. Total Vitest suite: **24/24 passing**.
   - Verified in **3 real Chromium Headless Shell tabs** (drawer, guessed player, still-guessing player): confirmed word choice, blanks vs secret word, live stroke sync, timer dropping to `30` on first guess, green row highlight, private chat isolation, turn-end reveal & score math (`(498+212)/2 = 355`), and zero console/page errors.
 
+### Milestone 5: Robustness
+- **Shared moderation & reconnect protocol** (`shared/src/`):
+  - Added `KICK_RATE_LIMIT_*` to `GAME_CONFIG`.
+  - Added `ROOM_VOTE_KICK`, `ROOM_HOST_KICK`, `ROOM_KICKED` events, `kickVotes` / `kickVotesNeeded` on `RoomSnapshot`, and `reconnected` on `JoinRoomSuccess`.
+- **30 s seat hold & session-token reconnection** (`server/src/Room.ts`, `RoomManager.ts`, `app.ts`):
+  - `disconnect` marks players offline (`connected: false`) and holds their seat, score, host crown, and turn-order slot for `RECONNECT_GRACE_MS` (30 s).
+  - If the active drawer disconnects during `CHOOSING_WORD` or `DRAWING`, the turn ends immediately with `0` drawer points so the room never stalls.
+  - Reconnecting with the same `sessionToken` cancels the grace timer, restores the exact seat/score/crown (even if the room is full), replays the canvas, and restores private drawer state if applicable.
+  - Explicit `room:leave` removes immediately, hands off host right away, and schedules empty-room cleanup.
+  - Abandoned seats expire after the grace period, transfer the crown if needed, return to lobby if `< 2` players remain, and trigger empty-room cleanup (`emptyRoomTtlMs` configurable for tests).
+- **Mid-game join**:
+  - New players joining during an active game immediately receive the current canvas and word hint (never the secret word), can guess right away, and are queued into `pendingNextRoundPlayers` to draw starting next round.
+- **Vote kick & direct host kick**:
+  - Majority vote kick (`max(2, floor(connected / 2) + 1)`) for rooms with `>= 3` players; direct host kick anytime; rate-limited via `SlidingWindowRateLimiter`.
+  - Kicked players receive `room:kicked`, leave immediately without seat hold, and their `sessionToken` is blocked from rejoining that room.
+- **Client UI** (`client/src/`):
+  - Shows dimmed `.is-offline` row with `Reconnecting...` label during seat hold.
+  - Adds compact **Kick** (host) and **Vote** / `votes/needed` (non-host, `>= 3` connected players) buttons in both `LobbyView` and `GameView`.
+  - Handles `ROOM_KICKED` cleanly by clearing `sessionStorage`, returning to `HomeView`, and showing the reason.
+  - Automatic room rejoin on socket reconnect (brief network drops as well as full page refreshes).
+- **Tests & browser verification**:
+  - `server/src/robustness.test.ts` (3 integration tests covering seat hold + reconnect + drawer disconnect 0 pts + mid-game join, abandoned host expiry/handoff + empty-room cleanup, and majority vote kick + direct host kick + blocked rejoin + chat rate limiting). Total Vitest suite: **27/27 passing**.
+  - Verified in **3 real Chromium Headless Shell tabs**: lobby host refresh keeps crown, choosing-word drawer refresh ends turn without stalling, mid-game join during drawing sees blanks only, guesser refresh mid-game keeps seat & score, and host kick returns kicked tab to HomeView with alert — zero console/page errors.
+
 ## Decisions made
 - **Git repository already existed**: Initial commit (`9642a0d`) was already present on `master`, so `git init` was skipped.
 - **Room code format**: 5-character uppercase codes from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (ambiguous `O`, `0`, `I`, `1`, `L` excluded).
@@ -110,9 +134,13 @@
 - **Hint cap formula**: At most `Math.min(hintLimit, Math.floor((revealableLetters - 1) / 2))`, skipping words shorter than 3 letters, so hints help without revealing the whole word.
 - **Fast test timings**: Added optional `roomTimings` on `createServerApp()` so the 3-player bot test executes a full 6-turn game in ~4 seconds while production uses `GAME_CONFIG` defaults.
 
+- **Disconnect vs explicit Leave**: Clicking `Leave` removes a player immediately (instant host handoff / cleanup), while a dropped socket holds the seat for 30 s (`RECONNECT_GRACE_MS`) so refreshes keep place, score, and crown. Drawer disconnects still end the current turn immediately with `0` drawer points so gameplay never stalls.
+- **Majority vote kick threshold**: `Math.max(2, Math.floor(connectedCount / 2) + 1)` so 3 players need 2 votes, 4 need 3, 5 need 3, 6 need 4 (prevents solo kicking in 2-player rooms).
+- **Disconnected non-drawers in `allNonDrawersGuessed`**: Only connected non-drawers are required to guess so a dropped player cannot stall the turn timer for 80 s.
+- **Mid-game join turn order**: Added to `pendingNextRoundPlayers` and appended to `turnOrder` when the next round starts, matching Section 4.1.
+
 ## Known issues / follow-ups
-- Full session-token reconnection grace period (30 s seat hold so a refreshing host keeps the crown even with other players present), mid-game join polishing, vote kick, and host kick are scheduled for Milestone 5.
 - On 1360px desktop, `"Alice (you)"` in the left players column truncates slightly when both pencil and crown icons are visible; polish in Milestone 6.
 
 ## Next
-- **Milestone 5: Robustness** — drawer disconnect, host handoff, 30 s session-token reconnection seat hold, mid-game join, vote kick & direct host kick, rate-limit hardening, and empty-room cleanup tests.
+- **Milestone 6: Polish** — richer avatar builder, Web Audio original sound effects (countdown tick last 10 s, correct guess, turn start, join/leave, game over) with localStorage mute toggle, dedicated mobile tabbed layout (canvas top, tools below, Chat/Players tabs), on-screen keyboard handling, and a friendly "waking up the server" connection screen.

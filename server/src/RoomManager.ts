@@ -22,6 +22,7 @@ export class RoomManager {
       wordService?: WordService;
       timings?: Partial<RoomTimingConfig>;
       callbacks?: RoomCallbacks;
+      emptyRoomTtlMs?: number;
     } = {},
   ) {}
 
@@ -72,12 +73,37 @@ export class RoomManager {
     avatar: AvatarConfig;
     sessionToken?: string;
   }):
-    | { ok: true; room: Room; player: PlayerRecord }
-    | { ok: false; error: string; code: 'NOT_FOUND' | 'FULL' } {
+    | { ok: true; room: Room; player: PlayerRecord; reconnected: boolean }
+    | { ok: false; error: string; code: 'NOT_FOUND' | 'FULL' | 'KICKED' } {
     const normalized = normalizeRoomCode(params.code);
     const room = this.rooms.get(normalized);
     if (!room) {
       return { ok: false, error: 'Room not found. Check the code and try again.', code: 'NOT_FOUND' };
+    }
+
+    if (room.isTokenKicked(params.sessionToken)) {
+      return { ok: false, error: 'You were kicked from this room.', code: 'KICKED' };
+    }
+
+    // Reconnect into held seat if matching session token already exists in this room
+    const heldPlayer = room.findPlayerBySessionToken(params.sessionToken);
+    if (heldPlayer) {
+      const existingMembership = this.socketMembership.get(params.socketId);
+      if (existingMembership && existingMembership.roomCode !== normalized) {
+        this.leaveBySocket(params.socketId);
+      }
+      this.cancelCleanup(normalized);
+      const { player, previousSocketId, wasDisconnected } = room.reconnectPlayer({
+        player: heldPlayer,
+        socketId: params.socketId,
+        name: params.name,
+        avatar: params.avatar,
+      });
+      if (previousSocketId && previousSocketId !== params.socketId) {
+        this.socketMembership.delete(previousSocketId);
+      }
+      this.socketMembership.set(params.socketId, { roomCode: normalized, playerId: player.id });
+      return { ok: true, room, player, reconnected: wasDisconnected };
     }
 
     const existingMembership = this.socketMembership.get(params.socketId);
@@ -98,7 +124,7 @@ export class RoomManager {
       sessionToken: params.sessionToken,
     });
     this.socketMembership.set(params.socketId, { roomCode: normalized, playerId: player.id });
-    return { ok: true, room, player };
+    return { ok: true, room, player, reconnected: false };
   }
 
   getRoom(code: string): Room | undefined {
@@ -142,8 +168,40 @@ export class RoomManager {
     return { room, removed, newHostId };
   }
 
+  disconnectBySocket(socketId: string): {
+    room: Room;
+    player: PlayerRecord;
+    endedDrawerTurn: boolean;
+  } | null {
+    const membership = this.socketMembership.get(socketId);
+    if (!membership) return null;
+    this.socketMembership.delete(socketId);
+
+    const room = this.rooms.get(membership.roomCode);
+    if (!room) return null;
+
+    const result = room.disconnectPlayer(membership.playerId);
+    if (!result) return null;
+
+    return { room, player: result.player, endedDrawerTurn: result.endedDrawerTurn };
+  }
+
+  dropSocketMapping(socketId: string): void {
+    if (socketId) {
+      this.socketMembership.delete(socketId);
+    }
+  }
+
+  checkAndScheduleCleanup(code: string): void {
+    const room = this.rooms.get(code);
+    if (room && room.isEmpty) {
+      this.scheduleCleanup(code);
+    }
+  }
+
   private scheduleCleanup(code: string): void {
     this.cancelCleanup(code);
+    const ttl = this.options.emptyRoomTtlMs ?? GAME_CONFIG.EMPTY_ROOM_TTL_MS;
     const timer = setTimeout(() => {
       const room = this.rooms.get(code);
       if (room && room.isEmpty) {
@@ -151,7 +209,7 @@ export class RoomManager {
         this.rooms.delete(code);
       }
       this.cleanupTimers.delete(code);
-    }, GAME_CONFIG.EMPTY_ROOM_TTL_MS);
+    }, ttl);
     timer.unref?.();
     this.cleanupTimers.set(code, timer);
   }

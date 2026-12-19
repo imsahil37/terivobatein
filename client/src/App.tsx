@@ -55,7 +55,7 @@ function setUrlRoomCode(code: string | null): void {
 export function App() {
   const socketRef = useRef<GameSocket | null>(null);
   const drawingBoardRef = useRef<DrawingBoardHandle | null>(null);
-  const autoRejoinAttemptedRef = useRef(false);
+  const roomCodeRef = useRef<string | null>(null);
 
   const [connected, setConnected] = useState(false);
   const [name, setName] = useState(loadDisplayName);
@@ -73,46 +73,53 @@ export function App() {
   const initialJoinCode = useMemo(() => getInitialRoomCodeFromUrl(), []);
 
   useEffect(() => {
+    roomCodeRef.current = room?.code ?? null;
+  }, [room?.code]);
+
+  useEffect(() => {
     const socket = createGameSocket();
     socketRef.current = socket;
 
     const handleConnect = () => {
       setConnected(true);
 
-      // Auto-rejoin active room after a page refresh so the full canvas replays
-      if (!autoRejoinAttemptedRef.current) {
-        autoRejoinAttemptedRef.current = true;
-        const savedRoom = loadActiveRoomCode();
-        const urlRoom = getInitialRoomCodeFromUrl();
-        const savedName = loadDisplayName();
-        const shouldRejoin =
-          savedRoom &&
-          savedRoom.length === GAME_CONFIG.ROOM_CODE_LENGTH &&
-          savedName.length >= GAME_CONFIG.DISPLAY_NAME_MIN_LENGTH &&
-          (!urlRoom || urlRoom === savedRoom);
+      // Auto-rejoin active room after a page refresh or brief socket drop
+      const savedRoom = roomCodeRef.current ?? loadActiveRoomCode();
+      const urlRoom = getInitialRoomCodeFromUrl();
+      const savedName = loadDisplayName();
+      const shouldRejoin =
+        savedRoom &&
+        savedRoom.length === GAME_CONFIG.ROOM_CODE_LENGTH &&
+        savedName.length >= GAME_CONFIG.DISPLAY_NAME_MIN_LENGTH &&
+        (roomCodeRef.current !== null || !urlRoom || urlRoom === savedRoom);
 
-        if (shouldRejoin) {
-          socket.emit(
-            EVENTS.ROOM_JOIN,
-            {
-              code: savedRoom,
-              name: savedName,
-              avatar: loadAvatar(),
-              sessionToken: getOrCreateSessionToken(),
-            },
-            (res) => {
-              if (!res.ok) {
-                clearActiveRoomCode();
-                return;
+      if (shouldRejoin) {
+        socket.emit(
+          EVENTS.ROOM_JOIN,
+          {
+            code: savedRoom,
+            name: savedName,
+            avatar: loadAvatar(),
+            sessionToken: getOrCreateSessionToken(),
+          },
+          (res) => {
+            if (!res.ok) {
+              clearActiveRoomCode();
+              if (roomCodeRef.current) {
+                setRoom(null);
+                setPlayerId(null);
+                setError(res.error);
               }
-              saveSessionToken(res.data.sessionToken);
-              setPlayerId(res.data.playerId);
-              setRoom(res.data.room);
-              setInitialDrawingCommands(res.data.drawingCommands);
-              setUrlRoomCode(res.data.room.code);
-            },
-          );
-        }
+              return;
+            }
+            saveSessionToken(res.data.sessionToken);
+            saveActiveRoomCode(res.data.room.code);
+            setPlayerId(res.data.playerId);
+            setRoom(res.data.room);
+            setInitialDrawingCommands(res.data.drawingCommands);
+            setUrlRoomCode(res.data.room.code);
+          },
+        );
       }
     };
 
@@ -132,6 +139,16 @@ export function App() {
     };
     const handleError = (payload: { message: string }) => {
       setError(payload.message);
+    };
+    const handleKicked = (payload: { reason: string }) => {
+      clearActiveRoomCode();
+      setRoom(null);
+      setPlayerId(null);
+      setInitialDrawingCommands([]);
+      setSecretWord(null);
+      setWordChoices(null);
+      setUrlRoomCode(null);
+      setError(payload.reason);
     };
     const handleWordChoices = (payload: WordChoicesPayload) => {
       setWordChoices(payload);
@@ -164,6 +181,7 @@ export function App() {
     socket.on(EVENTS.ROOM_STATE, handleRoomState);
     socket.on(EVENTS.ROOM_NOTICE, handleNotice);
     socket.on(EVENTS.ROOM_ERROR, handleError);
+    socket.on(EVENTS.ROOM_KICKED, handleKicked);
     socket.on(EVENTS.GAME_WORD_CHOICES, handleWordChoices);
     socket.on(EVENTS.GAME_SECRET_WORD, handleSecretWord);
     socket.on(EVENTS.CHAT_MESSAGE, handleChatMessage);
@@ -180,6 +198,7 @@ export function App() {
       socket.off(EVENTS.ROOM_STATE, handleRoomState);
       socket.off(EVENTS.ROOM_NOTICE, handleNotice);
       socket.off(EVENTS.ROOM_ERROR, handleError);
+      socket.off(EVENTS.ROOM_KICKED, handleKicked);
       socket.off(EVENTS.GAME_WORD_CHOICES, handleWordChoices);
       socket.off(EVENTS.GAME_SECRET_WORD, handleSecretWord);
       socket.off(EVENTS.CHAT_MESSAGE, handleChatMessage);
@@ -336,6 +355,22 @@ export function App() {
     });
   }, []);
 
+  const handleVoteKick = useCallback((targetId: string) => {
+    socketRef.current?.emit(EVENTS.ROOM_VOTE_KICK, { targetId }, (res) => {
+      if (res && !res.ok) {
+        setError(res.error);
+      }
+    });
+  }, []);
+
+  const handleHostKick = useCallback((targetId: string) => {
+    socketRef.current?.emit(EVENTS.ROOM_HOST_KICK, { targetId }, (res) => {
+      if (res && !res.ok) {
+        setError(res.error);
+      }
+    });
+  }, []);
+
   function handleLeaveRoom() {
     const socket = socketRef.current;
     socket?.emit(EVENTS.ROOM_LEAVE);
@@ -394,6 +429,8 @@ export function App() {
           onChooseWord={handleChooseWord}
           onReturnLobby={handleReturnLobby}
           onSendChat={handleSendChat}
+          onVoteKick={handleVoteKick}
+          onHostKick={handleHostKick}
           onLeaveRoom={handleLeaveRoom}
         />
       );
@@ -413,6 +450,8 @@ export function App() {
         onDrawUndo={handleDrawUndo}
         onUpdateSettings={handleUpdateSettings}
         onStartGame={handleStartGame}
+        onVoteKick={handleVoteKick}
+        onHostKick={handleHostKick}
         onLeaveRoom={handleLeaveRoom}
       />
     );

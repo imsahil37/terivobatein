@@ -64,6 +64,8 @@ export interface RoomSnapshot {
   revealedWord: string | null;
   turnScores: TurnPlayerScore[] | null;
   firstGuessTriggered: boolean;
+  kickVotes: Record<string, number>;
+  kickVotesNeeded: number;
 }
 
 export type ChatMessageKind = 'chat' | 'private_chat' | 'system' | 'correct' | 'close';
@@ -140,6 +142,7 @@ export interface JoinRoomSuccess {
   playerId: string;
   sessionToken: string;
   drawingCommands: DrawingCommand[];
+  reconnected?: boolean;
 }
 
 export type SocketAck<T = void> =
@@ -154,6 +157,9 @@ export const EVENTS = {
   ROOM_STATE: 'room:state',
   ROOM_ERROR: 'room:error',
   ROOM_NOTICE: 'room:notice',
+  ROOM_VOTE_KICK: 'room:vote_kick',
+  ROOM_HOST_KICK: 'room:host_kick',
+  ROOM_KICKED: 'room:kicked',
   GAME_START: 'game:start',
   GAME_WORD_CHOICES: 'game:word_choices',
   GAME_CHOOSE_WORD: 'game:choose_word',
@@ -195,6 +201,14 @@ export interface ClientToServerEvents {
     payload: Partial<RoomSettings>,
     ack?: (response: SocketAck<RoomSettings>) => void,
   ) => void;
+  [EVENTS.ROOM_VOTE_KICK]: (
+    payload: { targetId: string },
+    ack?: (response: SocketAck) => void,
+  ) => void;
+  [EVENTS.ROOM_HOST_KICK]: (
+    payload: { targetId: string },
+    ack?: (response: SocketAck) => void,
+  ) => void;
   [EVENTS.GAME_START]: (ack?: (response: SocketAck) => void) => void;
   [EVENTS.GAME_CHOOSE_WORD]: (payload: { index: number }, ack?: (response: SocketAck) => void) => void;
   [EVENTS.GAME_RETURN_LOBBY]: (ack?: (response: SocketAck) => void) => void;
@@ -209,6 +223,7 @@ export interface ServerToClientEvents {
   [EVENTS.ROOM_STATE]: (snapshot: RoomSnapshot) => void;
   [EVENTS.ROOM_NOTICE]: (payload: { message: string; tone?: 'info' | 'warn' }) => void;
   [EVENTS.ROOM_ERROR]: (payload: { message: string }) => void;
+  [EVENTS.ROOM_KICKED]: (payload: { reason: string }) => void;
   [EVENTS.GAME_WORD_CHOICES]: (payload: WordChoicesPayload) => void;
   [EVENTS.GAME_SECRET_WORD]: (payload: SecretWordPayload) => void;
   [EVENTS.CHAT_MESSAGE]: (payload: ChatMessage) => void;
