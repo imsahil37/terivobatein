@@ -150,6 +150,13 @@ export function LobbyView({
           <span className="phase-badge">Lobby</span>
         </div>
 
+        <div className="lobby-header-actions">
+          <MuteButton muted={muted} onToggle={onToggleMute} />
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
+            Leave
+          </button>
+        </div>
+
         <div className="room-code-bar">
           <span className="code-label">Room</span>
           <strong className="room-code-pill" data-testid="room-code">
@@ -167,11 +174,11 @@ export function LobbyView({
             className="btn btn-secondary btn-sm"
             onClick={() => void copyText(inviteUrl, 'link')}
           >
-            {copiedLink ? 'Link Copied!' : 'Copy Invite Link'}
+            {copiedLink ? 'Link Copied!' : 'Copy Link'}
           </button>
         </div>
 
-        <div className="topbar-right">
+        <div className="lobby-voice-slot">
           <VoiceControls
             state={voiceState}
             muted={voiceMuted}
@@ -181,10 +188,6 @@ export function LobbyView({
             onLeave={onLeaveVoice}
             onToggleMute={onToggleVoiceMute}
           />
-          <MuteButton muted={muted} onToggle={onToggleMute} />
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
-            Leave
-          </button>
         </div>
       </header>
 
