@@ -35,10 +35,19 @@ export interface PlayerSummary {
   name: string;
   avatar: AvatarConfig;
   score: number;
+  rank: number;
   isHost: boolean;
   isDrawing: boolean;
   hasGuessed: boolean;
   connected: boolean;
+}
+
+export interface TurnPlayerScore {
+  playerId: string;
+  name: string;
+  gained: number;
+  total: number;
+  isDrawer: boolean;
 }
 
 export interface RoomSnapshot {
@@ -50,6 +59,31 @@ export interface RoomSnapshot {
   round: number;
   totalRounds: number;
   turnDrawerId: string | null;
+  phaseEndsAt: number | null;
+  wordHint: string | null;
+  revealedWord: string | null;
+  turnScores: TurnPlayerScore[] | null;
+  firstGuessTriggered: boolean;
+}
+
+export type ChatMessageKind = 'chat' | 'private_chat' | 'system' | 'correct' | 'close';
+
+export interface ChatMessage {
+  id: string;
+  kind: ChatMessageKind;
+  text: string;
+  senderId?: string;
+  senderName?: string;
+  timestamp: number;
+}
+
+export interface WordChoicesPayload {
+  words: string[];
+  expiresAt: number;
+}
+
+export interface SecretWordPayload {
+  word: string;
 }
 
 export interface DrawPoint {
@@ -121,6 +155,12 @@ export const EVENTS = {
   ROOM_ERROR: 'room:error',
   ROOM_NOTICE: 'room:notice',
   GAME_START: 'game:start',
+  GAME_WORD_CHOICES: 'game:word_choices',
+  GAME_CHOOSE_WORD: 'game:choose_word',
+  GAME_SECRET_WORD: 'game:secret_word',
+  GAME_RETURN_LOBBY: 'game:return_lobby',
+  CHAT_SEND: 'chat:send',
+  CHAT_MESSAGE: 'chat:message',
   DRAW_STROKE_CHUNK: 'draw:stroke_chunk',
   DRAW_FILL: 'draw:fill',
   DRAW_CLEAR: 'draw:clear',
@@ -156,6 +196,9 @@ export interface ClientToServerEvents {
     ack?: (response: SocketAck<RoomSettings>) => void,
   ) => void;
   [EVENTS.GAME_START]: (ack?: (response: SocketAck) => void) => void;
+  [EVENTS.GAME_CHOOSE_WORD]: (payload: { index: number }, ack?: (response: SocketAck) => void) => void;
+  [EVENTS.GAME_RETURN_LOBBY]: (ack?: (response: SocketAck) => void) => void;
+  [EVENTS.CHAT_SEND]: (payload: { text: string }, ack?: (response: SocketAck) => void) => void;
   [EVENTS.DRAW_STROKE_CHUNK]: (payload: StrokeChunkPayload) => void;
   [EVENTS.DRAW_FILL]: (payload: FillPayload) => void;
   [EVENTS.DRAW_CLEAR]: (ack?: (response: SocketAck) => void) => void;
@@ -166,6 +209,9 @@ export interface ServerToClientEvents {
   [EVENTS.ROOM_STATE]: (snapshot: RoomSnapshot) => void;
   [EVENTS.ROOM_NOTICE]: (payload: { message: string; tone?: 'info' | 'warn' }) => void;
   [EVENTS.ROOM_ERROR]: (payload: { message: string }) => void;
+  [EVENTS.GAME_WORD_CHOICES]: (payload: WordChoicesPayload) => void;
+  [EVENTS.GAME_SECRET_WORD]: (payload: SecretWordPayload) => void;
+  [EVENTS.CHAT_MESSAGE]: (payload: ChatMessage) => void;
   [EVENTS.DRAW_STROKE_CHUNK]: (payload: StrokeChunkPayload) => void;
   [EVENTS.DRAW_FILL]: (command: FillCommand) => void;
   [EVENTS.DRAW_CLEAR]: (command: ClearCommand) => void;

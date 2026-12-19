@@ -1,16 +1,30 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import {
   createDefaultSettings,
+  GAME_CONFIG,
   mergeAndClampSettings,
   parseCustomWords,
   type AvatarConfig,
+  type ChatMessage,
   type GamePhase,
   type PlayerSummary,
   type RoomSettings,
   type RoomSnapshot,
+  type TurnPlayerScore,
 } from '@terivobatein/shared';
-
 import { DrawingLog } from './DrawingLog.js';
+import { evaluateGuess, normalizeGuess } from './GuessService.js';
+import {
+  computeHintRevealElapsedSec,
+  formatWordHint,
+  pickRandomUnrevealedIndex,
+} from './HintService.js';
+import {
+  calculateDrawerPoints,
+  calculateGuesserPoints,
+  computeRankMap,
+} from './ScoreService.js';
+import { WordService } from './WordService.js';
 
 export interface PlayerRecord {
   id: string;
@@ -25,6 +39,48 @@ export interface PlayerRecord {
   joinedAt: number;
 }
 
+export interface RoomTimingConfig {
+  wordChoiceMs: number;
+  firstGuessCapMs: number;
+  turnEndMs: number;
+  gameEndMs: number;
+  drawTimeOverrideMs?: number;
+}
+
+export interface RoomCallbacks {
+  onStateChange: (room: Room) => void;
+  onCanvasReset: (room: Room) => void;
+  onWordChoices: (socketId: string, words: string[], expiresAt: number) => void;
+  onSecretWord: (socketId: string, word: string) => void;
+  onChatToAll: (room: Room, message: ChatMessage) => void;
+  onChatToSocket: (socketId: string, message: ChatMessage) => void;
+  onChatToSockets: (socketIds: string[], message: ChatMessage) => void;
+}
+
+export function createDefaultRoomTimings(): RoomTimingConfig {
+  return {
+    wordChoiceMs: GAME_CONFIG.WORD_CHOICE_TIME_SEC * 1000,
+    firstGuessCapMs: GAME_CONFIG.FIRST_GUESS_CAP_SEC * 1000,
+    turnEndMs: GAME_CONFIG.TURN_END_DURATION_SEC * 1000,
+    gameEndMs: GAME_CONFIG.GAME_END_DURATION_SEC * 1000,
+  };
+}
+
+function makeChatMessage(
+  kind: ChatMessage['kind'],
+  text: string,
+  sender?: { id: string; name: string },
+): ChatMessage {
+  return {
+    id: randomUUID(),
+    kind,
+    text,
+    senderId: sender?.id,
+    senderName: sender?.name,
+    timestamp: Date.now(),
+  };
+}
+
 export class Room {
   readonly code: string;
   phase: GamePhase = 'LOBBY';
@@ -35,10 +91,40 @@ export class Room {
   readonly drawingLog = new DrawingLog();
 
   private readonly players = new Map<string, PlayerRecord>();
+  private readonly wordService: WordService;
+  private readonly timings: RoomTimingConfig;
+  private readonly callbacks: RoomCallbacks | null;
 
-  constructor(code: string) {
+  // Game loop state
+  private turnOrder: string[] = [];
+  private turnOrderIndex = 0;
+  private usedWordsNormalized = new Set<string>();
+  private wordChoices: string[] = [];
+  private secretWord: string | null = null;
+  private revealedHintIndices = new Set<number>();
+  private phaseEndsAt: number | null = null;
+  private drawDurationMs = 0;
+  private firstGuessTriggered = false;
+  private turnGuesserGains = new Map<string, number>();
+  private revealedWord: string | null = null;
+  private turnScores: TurnPlayerScore[] | null = null;
+
+  private phaseTimer: NodeJS.Timeout | null = null;
+  private hintTimers: NodeJS.Timeout[] = [];
+
+  constructor(
+    code: string,
+    options: {
+      wordService?: WordService;
+      timings?: Partial<RoomTimingConfig>;
+      callbacks?: RoomCallbacks;
+    } = {},
+  ) {
     this.code = code;
     this.settings = createDefaultSettings();
+    this.wordService = options.wordService ?? new WordService();
+    this.timings = { ...createDefaultRoomTimings(), ...options.timings };
+    this.callbacks = options.callbacks ?? null;
   }
 
   get playerCount(): number {
@@ -57,11 +143,6 @@ export class Room {
     return this.hostId === playerId;
   }
 
-  /**
-   * Who is allowed to draw right now.
-   * During LOBBY (before Milestone 4's game loop), the host holds the brush
-   * so canvas sync can be used and tested with strict server-side gating.
-   */
   getActiveDrawerId(): string | null {
     if (this.phase === 'LOBBY') {
       return this.hostId;
@@ -69,9 +150,18 @@ export class Room {
     return this.turnDrawerId;
   }
 
+  /**
+   * Drawing is allowed strictly by the host in LOBBY (preview canvas)
+   * and strictly by the active turn drawer during DRAWING.
+   */
   canDraw(playerId: string): boolean {
-    const active = this.getActiveDrawerId();
-    return active !== null && active === playerId;
+    if (this.phase === 'LOBBY') {
+      return this.hostId !== null && this.hostId === playerId;
+    }
+    if (this.phase === 'DRAWING') {
+      return this.turnDrawerId !== null && this.turnDrawerId === playerId;
+    }
+    return false;
   }
 
   addPlayer(params: {
@@ -116,6 +206,7 @@ export class Room {
       return { removed: null, newHostId: null };
     }
 
+    const wasDrawer = this.turnDrawerId === playerId;
     this.players.delete(playerId);
 
     let newHostId: string | null = null;
@@ -132,6 +223,25 @@ export class Room {
       }
     }
 
+    // Handle active game interruptions
+    if (this.phase !== 'LOBBY') {
+      if (this.players.size < GAME_CONFIG.MIN_PLAYERS_TO_START) {
+        this.callbacks?.onChatToAll(
+          this,
+          makeChatMessage('system', 'Not enough players left — returning to the lobby.'),
+        );
+        this.returnToLobby();
+      } else if (wasDrawer && (this.phase === 'CHOOSING_WORD' || this.phase === 'DRAWING')) {
+        this.callbacks?.onChatToAll(
+          this,
+          makeChatMessage('system', `${existing.name} left during their turn. Moving to the next drawer.`),
+        );
+        this.endTurn('drawer_left');
+      } else if (this.phase === 'DRAWING' && this.allNonDrawersGuessed()) {
+        this.endTurn('all_guessed');
+      }
+    }
+
     return { removed: existing, newHostId };
   }
 
@@ -139,35 +249,478 @@ export class Room {
     return this.players.get(playerId);
   }
 
+  getPlayers(): PlayerRecord[] {
+    return Array.from(this.players.values());
+  }
+
   updateSettings(actorPlayerId: string, patch: Partial<RoomSettings>): RoomSettings | null {
-    if (!this.isHost(actorPlayerId)) {
+    if (!this.isHost(actorPlayerId) || this.phase !== 'LOBBY') {
       return null;
     }
     this.settings = mergeAndClampSettings(this.settings, patch, this.players.size);
     return this.settings;
   }
 
+  startGame(actorPlayerId: string): { ok: true } | { ok: false; error: string } {
+    if (!this.isHost(actorPlayerId)) {
+      return { ok: false, error: 'Only the host can start the game.' };
+    }
+    if (this.phase !== 'LOBBY') {
+      return { ok: false, error: 'Game is already in progress.' };
+    }
+    if (this.players.size < GAME_CONFIG.MIN_PLAYERS_TO_START) {
+      return {
+        ok: false,
+        error: `Need at least ${GAME_CONFIG.MIN_PLAYERS_TO_START} players to start.`,
+      };
+    }
+
+    for (const player of this.players.values()) {
+      player.score = 0;
+      player.hasGuessed = false;
+      player.isDrawing = false;
+    }
+
+    this.usedWordsNormalized.clear();
+    this.turnOrder = Array.from(this.players.keys());
+    this.turnOrderIndex = 0;
+    this.round = 1;
+    this.turnScores = null;
+    this.revealedWord = null;
+
+    this.beginTurn();
+    return { ok: true };
+  }
+
+  chooseWord(actorPlayerId: string, index: number): { ok: true } | { ok: false; error: string } {
+    if (this.phase !== 'CHOOSING_WORD') {
+      return { ok: false, error: 'Not choosing a word right now.' };
+    }
+    if (this.turnDrawerId !== actorPlayerId) {
+      return { ok: false, error: 'Only the current drawer can pick a word.' };
+    }
+    if (!Number.isInteger(index) || index < 0 || index >= this.wordChoices.length) {
+      return { ok: false, error: 'Invalid word choice.' };
+    }
+
+    const chosen = this.wordChoices[index]!;
+    this.startDrawingPhase(chosen);
+    return { ok: true };
+  }
+
+  handleChat(playerId: string, rawText: string): { ok: true } | { ok: false; error: string } {
+    const player = this.players.get(playerId);
+    if (!player) {
+      return { ok: false, error: 'Player not found.' };
+    }
+
+    const text = rawText.replace(/\s+/g, ' ').trim();
+    if (!text) {
+      return { ok: false, error: 'Message cannot be empty.' };
+    }
+    if (text.length > GAME_CONFIG.CHAT_MAX_LENGTH) {
+      return {
+        ok: false,
+        error: `Messages must be ${GAME_CONFIG.CHAT_MAX_LENGTH} characters or fewer.`,
+      };
+    }
+
+    // Outside active drawing, everyone shares the public chat
+    if (this.phase !== 'DRAWING' || !this.secretWord) {
+      this.callbacks?.onChatToAll(
+        this,
+        makeChatMessage('chat', text, { id: player.id, name: player.name }),
+      );
+      return { ok: true };
+    }
+
+    const isDrawer = player.id === this.turnDrawerId;
+    if (isDrawer || player.hasGuessed) {
+      // Private channel visible only to drawer + players who already guessed
+      const privilegedSocketIds = Array.from(this.players.values())
+        .filter((p) => p.id === this.turnDrawerId || p.hasGuessed)
+        .map((p) => p.socketId);
+      this.callbacks?.onChatToSockets(
+        privilegedSocketIds,
+        makeChatMessage('private_chat', text, { id: player.id, name: player.name }),
+      );
+      return { ok: true };
+    }
+
+    const result = evaluateGuess(text, this.secretWord);
+
+    if (result === 'correct') {
+      player.hasGuessed = true;
+      const now = Date.now();
+      const remainingMs = this.phaseEndsAt ? Math.max(0, this.phaseEndsAt - now) : 0;
+      const points = calculateGuesserPoints(remainingMs / 1000, this.drawDurationMs / 1000);
+      player.score += points;
+      this.turnGuesserGains.set(player.id, points);
+
+      this.callbacks?.onChatToAll(
+        this,
+        makeChatMessage('correct', `${player.name} guessed the word!`),
+      );
+
+      // First correct guess drops remaining timer to FIRST_GUESS_CAP_SEC (30s) if higher
+      if (!this.firstGuessTriggered && remainingMs > this.timings.firstGuessCapMs) {
+        this.firstGuessTriggered = true;
+        this.phaseEndsAt = now + this.timings.firstGuessCapMs;
+        this.schedulePhaseTimer(this.timings.firstGuessCapMs, () => this.endTurn('timeout'));
+      }
+
+      if (this.allNonDrawersGuessed()) {
+        this.endTurn('all_guessed');
+      } else {
+        this.callbacks?.onStateChange(this);
+      }
+      return { ok: true };
+    }
+
+    if (result === 'close') {
+      this.callbacks?.onChatToSocket(
+        player.socketId,
+        makeChatMessage('close', `'${text}' is close!`),
+      );
+      return { ok: true };
+    }
+
+    // Wrong guess -> normal public chat message
+    this.callbacks?.onChatToAll(
+      this,
+      makeChatMessage('chat', text, { id: player.id, name: player.name }),
+    );
+    return { ok: true };
+  }
+
+  returnToLobby(actorPlayerId?: string): { ok: true } | { ok: false; error: string } {
+    if (actorPlayerId !== undefined) {
+      if (!this.isHost(actorPlayerId)) {
+        return { ok: false, error: 'Only the host can return to the lobby.' };
+      }
+      if (this.phase !== 'GAME_END') {
+        return { ok: false, error: 'Can only return early from the game-end screen.' };
+      }
+    }
+
+    this.clearTimers();
+    this.phase = 'LOBBY';
+    this.round = 0;
+    this.turnOrder = [];
+    this.turnOrderIndex = 0;
+    this.wordChoices = [];
+    this.secretWord = null;
+    this.revealedHintIndices.clear();
+    this.phaseEndsAt = null;
+    this.drawDurationMs = 0;
+    this.firstGuessTriggered = false;
+    this.turnGuesserGains.clear();
+    this.revealedWord = null;
+    this.turnScores = null;
+    this.turnDrawerId = this.hostId;
+    this.drawingLog.reset();
+
+    for (const player of this.players.values()) {
+      player.score = 0;
+      player.isDrawing = false;
+      player.hasGuessed = false;
+    }
+
+    this.callbacks?.onCanvasReset(this);
+    this.callbacks?.onStateChange(this);
+    return { ok: true };
+  }
+
+  /**
+   * Sends drawer-only state (word choices or secret word) to the given player if applicable.
+   * Never reveals the secret word to non-drawers.
+   */
+  sendPrivateStateTo(player: PlayerRecord): void {
+    if (player.id !== this.turnDrawerId) return;
+    if (this.phase === 'CHOOSING_WORD' && this.wordChoices.length > 0 && this.phaseEndsAt) {
+      this.callbacks?.onWordChoices(player.socketId, [...this.wordChoices], this.phaseEndsAt);
+    } else if (this.phase === 'DRAWING' && this.secretWord) {
+      this.callbacks?.onSecretWord(player.socketId, this.secretWord);
+    }
+  }
+
   getSnapshot(): RoomSnapshot {
-    const players: PlayerSummary[] = Array.from(this.players.values()).map((player) => ({
+    const rawPlayers = Array.from(this.players.values());
+    const ranks = computeRankMap(rawPlayers);
+
+    const orderedPlayers =
+      this.phase === 'LOBBY'
+        ? rawPlayers
+        : [...rawPlayers].sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            return a.joinedAt - b.joinedAt;
+          });
+
+    const players: PlayerSummary[] = orderedPlayers.map((player) => ({
       id: player.id,
       name: player.name,
       avatar: player.avatar,
       score: player.score,
+      rank: ranks.get(player.id) ?? 1,
       isHost: this.hostId === player.id,
-      isDrawing: player.isDrawing,
+      isDrawing: this.phase === 'DRAWING' || this.phase === 'CHOOSING_WORD'
+        ? this.turnDrawerId === player.id
+        : false,
       hasGuessed: player.hasGuessed,
       connected: player.connected,
     }));
 
+    const wordHint =
+      this.phase === 'DRAWING' && this.secretWord
+        ? formatWordHint(this.secretWord, this.revealedHintIndices)
+        : null;
+
     return {
       code: this.code,
       phase: this.phase,
-      settings: { ...this.settings },
+      // Never broadcast raw custom words during an active game to prevent DevTools peeking
+      settings:
+        this.phase === 'LOBBY'
+          ? { ...this.settings }
+          : { ...this.settings, customWordsRaw: '' },
       players,
       customWordCount: parseCustomWords(this.settings.customWordsRaw).length,
       round: this.round,
       totalRounds: this.settings.rounds,
       turnDrawerId: this.getActiveDrawerId(),
+      phaseEndsAt: this.phaseEndsAt,
+      wordHint,
+      revealedWord: this.phase === 'TURN_END' ? this.revealedWord : null,
+      turnScores: this.phase === 'TURN_END' && this.turnScores ? [...this.turnScores] : null,
+      firstGuessTriggered: this.firstGuessTriggered,
     };
+  }
+
+  dispose(): void {
+    this.clearTimers();
+  }
+
+  private beginTurn(): void {
+    this.clearTimers();
+
+    if (this.players.size < GAME_CONFIG.MIN_PLAYERS_TO_START) {
+      this.returnToLobby();
+      return;
+    }
+
+    // Advance past players who left
+    let nextDrawer: PlayerRecord | undefined;
+    while (!nextDrawer) {
+      if (this.turnOrderIndex >= this.turnOrder.length) {
+        this.round += 1;
+        this.turnOrderIndex = 0;
+        if (this.round > this.settings.rounds) {
+          this.endGame();
+          return;
+        }
+      }
+      const candidateId = this.turnOrder[this.turnOrderIndex]!;
+      nextDrawer = this.players.get(candidateId);
+      if (!nextDrawer) {
+        this.turnOrderIndex += 1;
+      }
+    }
+
+    this.turnDrawerId = nextDrawer.id;
+    this.secretWord = null;
+    this.revealedHintIndices.clear();
+    this.turnGuesserGains.clear();
+    this.firstGuessTriggered = false;
+    this.revealedWord = null;
+    this.turnScores = null;
+    this.drawingLog.reset();
+
+    for (const player of this.players.values()) {
+      player.hasGuessed = false;
+      player.isDrawing = player.id === nextDrawer.id;
+    }
+
+    this.wordChoices = this.wordService.pickChoices({
+      count: this.settings.wordChoices,
+      customWordsRaw: this.settings.customWordsRaw,
+      customWordsOnly: this.settings.customWordsOnly,
+      usedNormalized: this.usedWordsNormalized,
+    });
+
+    this.phase = 'CHOOSING_WORD';
+    this.phaseEndsAt = Date.now() + this.timings.wordChoiceMs;
+
+    this.callbacks?.onCanvasReset(this);
+    this.callbacks?.onStateChange(this);
+    this.callbacks?.onChatToAll(
+      this,
+      makeChatMessage('system', `${nextDrawer.name} is choosing a word!`),
+    );
+    this.callbacks?.onWordChoices(nextDrawer.socketId, [...this.wordChoices], this.phaseEndsAt);
+
+    this.schedulePhaseTimer(this.timings.wordChoiceMs, () => {
+      if (this.phase === 'CHOOSING_WORD' && this.wordChoices.length > 0) {
+        const autoIndex = randomInt(this.wordChoices.length);
+        this.startDrawingPhase(this.wordChoices[autoIndex]!);
+      }
+    });
+  }
+
+  private startDrawingPhase(word: string): void {
+    this.clearTimers();
+
+    this.secretWord = word;
+    this.usedWordsNormalized.add(normalizeGuess(word));
+    this.wordChoices = [];
+    this.revealedHintIndices.clear();
+    this.turnGuesserGains.clear();
+    this.firstGuessTriggered = false;
+    this.revealedWord = null;
+    this.turnScores = null;
+    this.drawingLog.reset();
+
+    this.drawDurationMs =
+      this.timings.drawTimeOverrideMs ?? this.settings.drawTimeSec * 1000;
+    this.phase = 'DRAWING';
+    this.phaseEndsAt = Date.now() + this.drawDurationMs;
+
+    const drawer = this.turnDrawerId ? this.players.get(this.turnDrawerId) : undefined;
+    this.callbacks?.onCanvasReset(this);
+    this.callbacks?.onStateChange(this);
+
+    if (drawer) {
+      this.callbacks?.onSecretWord(drawer.socketId, word);
+      this.callbacks?.onChatToAll(
+        this,
+        makeChatMessage('system', `${drawer.name} is drawing now!`),
+      );
+    }
+
+    this.schedulePhaseTimer(this.drawDurationMs, () => this.endTurn('timeout'));
+
+    const revealTimesSec = computeHintRevealElapsedSec(
+      word,
+      this.drawDurationMs / 1000,
+      this.settings.hints,
+    );
+    for (const elapsedSec of revealTimesSec) {
+      const delayMs = Math.max(20, Math.round(elapsedSec * 1000));
+      const timer = setTimeout(() => {
+        if (this.phase !== 'DRAWING' || !this.secretWord) return;
+        const idx = pickRandomUnrevealedIndex(this.secretWord, this.revealedHintIndices);
+        if (idx === null) return;
+        this.revealedHintIndices.add(idx);
+        this.callbacks?.onStateChange(this);
+      }, delayMs);
+      timer.unref?.();
+      this.hintTimers.push(timer);
+    }
+  }
+
+  private endTurn(reason: 'timeout' | 'all_guessed' | 'drawer_left'): void {
+    if (this.phase !== 'DRAWING' && this.phase !== 'CHOOSING_WORD') return;
+    this.clearTimers();
+
+    const drawerId = this.turnDrawerId;
+    const drawer = drawerId ? this.players.get(drawerId) : undefined;
+    const drawerGain =
+      reason === 'drawer_left'
+        ? 0
+        : calculateDrawerPoints(Array.from(this.turnGuesserGains.values()));
+
+    if (drawer && drawerGain > 0) {
+      drawer.score += drawerGain;
+    }
+
+    const turnScores: TurnPlayerScore[] = Array.from(this.players.values())
+      .map((player) => ({
+        playerId: player.id,
+        name: player.name,
+        gained:
+          player.id === drawerId
+            ? drawerGain
+            : (this.turnGuesserGains.get(player.id) ?? 0),
+        total: player.score,
+        isDrawer: player.id === drawerId,
+      }))
+      .sort((a, b) => b.gained - a.gained || b.total - a.total);
+
+    this.revealedWord = this.secretWord;
+    this.turnScores = turnScores;
+    this.phase = 'TURN_END';
+    this.phaseEndsAt = Date.now() + this.timings.turnEndMs;
+
+    this.callbacks?.onStateChange(this);
+
+    if (this.revealedWord) {
+      this.callbacks?.onChatToAll(
+        this,
+        makeChatMessage('system', `The word was: ${this.revealedWord}`),
+      );
+    }
+
+    this.schedulePhaseTimer(this.timings.turnEndMs, () => {
+      this.turnOrderIndex += 1;
+      this.beginTurn();
+    });
+  }
+
+  private endGame(): void {
+    this.clearTimers();
+    this.phase = 'GAME_END';
+    this.turnDrawerId = null;
+    this.secretWord = null;
+    this.revealedWord = null;
+    this.turnScores = null;
+    this.wordChoices = [];
+    this.phaseEndsAt = Date.now() + this.timings.gameEndMs;
+
+    for (const player of this.players.values()) {
+      player.isDrawing = false;
+      player.hasGuessed = false;
+    }
+
+    this.callbacks?.onChatToAll(
+      this,
+      makeChatMessage('system', 'Game over! Final standings are in.'),
+    );
+    this.callbacks?.onStateChange(this);
+
+    this.schedulePhaseTimer(this.timings.gameEndMs, () => {
+      this.returnToLobby();
+    });
+  }
+
+  private allNonDrawersGuessed(): boolean {
+    let nonDrawers = 0;
+    let guessed = 0;
+    for (const player of this.players.values()) {
+      if (player.id === this.turnDrawerId) continue;
+      nonDrawers += 1;
+      if (player.hasGuessed) guessed += 1;
+    }
+    return nonDrawers > 0 && guessed >= nonDrawers;
+  }
+
+  private schedulePhaseTimer(delayMs: number, fn: () => void): void {
+    if (this.phaseTimer) {
+      clearTimeout(this.phaseTimer);
+    }
+    this.phaseTimer = setTimeout(() => {
+      this.phaseTimer = null;
+      fn();
+    }, Math.max(10, delayMs));
+    this.phaseTimer.unref?.();
+  }
+
+  private clearTimers(): void {
+    if (this.phaseTimer) {
+      clearTimeout(this.phaseTimer);
+      this.phaseTimer = null;
+    }
+    for (const timer of this.hintTimers) {
+      clearTimeout(timer);
+    }
+    this.hintTimers = [];
   }
 }

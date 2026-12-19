@@ -5,6 +5,7 @@ import {
   normalizeRoomCode,
   sanitizeDisplayName,
   type AvatarConfig,
+  type ChatMessage,
   type ClearCommand,
   type DrawingCommand,
   type DrawSyncPayload,
@@ -12,9 +13,12 @@ import {
   type FillPayload,
   type RoomSettings,
   type RoomSnapshot,
+  type SecretWordPayload,
   type StrokeChunkPayload,
+  type WordChoicesPayload,
 } from '@terivobatein/shared';
 import type { DrawingBoardHandle } from './components/DrawingBoard';
+import { GameView } from './components/GameView';
 import { HomeView } from './components/HomeView';
 import { LobbyView } from './components/LobbyView';
 import { createGameSocket, type GameSocket } from './socket';
@@ -29,6 +33,8 @@ import {
   saveDisplayName,
   saveSessionToken,
 } from './storage';
+
+const MAX_CHAT_HISTORY = 200;
 
 function getInitialRoomCodeFromUrl(): string {
   const params = new URLSearchParams(window.location.search);
@@ -57,6 +63,9 @@ export function App() {
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
   const [playerId, setPlayerId] = useState<string | null>(null);
   const [initialDrawingCommands, setInitialDrawingCommands] = useState<DrawingCommand[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [secretWord, setSecretWord] = useState<string | null>(null);
+  const [wordChoices, setWordChoices] = useState<WordChoicesPayload | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; tone: 'info' | 'warn' } | null>(null);
@@ -110,6 +119,12 @@ export function App() {
     const handleDisconnect = () => setConnected(false);
     const handleRoomState = (snapshot: RoomSnapshot) => {
       setRoom(snapshot);
+      if (snapshot.phase !== 'CHOOSING_WORD') {
+        setWordChoices(null);
+      }
+      if (snapshot.phase !== 'DRAWING') {
+        setSecretWord(null);
+      }
     };
     const handleNotice = (payload: { message: string; tone?: 'info' | 'warn' }) => {
       setError(null);
@@ -118,12 +133,21 @@ export function App() {
     const handleError = (payload: { message: string }) => {
       setError(payload.message);
     };
+    const handleWordChoices = (payload: WordChoicesPayload) => {
+      setWordChoices(payload);
+    };
+    const handleSecretWord = (payload: SecretWordPayload) => {
+      setSecretWord(payload.word);
+    };
+    const handleChatMessage = (message: ChatMessage) => {
+      setMessages((prev) => {
+        const next = [...prev, message];
+        return next.length > MAX_CHAT_HISTORY ? next.slice(-MAX_CHAT_HISTORY) : next;
+      });
+    };
     const handleDrawSync = (payload: DrawSyncPayload) => {
-      if (drawingBoardRef.current) {
-        drawingBoardRef.current.syncCommands(payload.commands);
-      } else {
-        setInitialDrawingCommands(payload.commands);
-      }
+      setInitialDrawingCommands(payload.commands);
+      drawingBoardRef.current?.syncCommands(payload.commands);
     };
     const handleDrawChunk = (chunk: StrokeChunkPayload) => {
       drawingBoardRef.current?.applyRemoteChunk(chunk);
@@ -140,6 +164,9 @@ export function App() {
     socket.on(EVENTS.ROOM_STATE, handleRoomState);
     socket.on(EVENTS.ROOM_NOTICE, handleNotice);
     socket.on(EVENTS.ROOM_ERROR, handleError);
+    socket.on(EVENTS.GAME_WORD_CHOICES, handleWordChoices);
+    socket.on(EVENTS.GAME_SECRET_WORD, handleSecretWord);
+    socket.on(EVENTS.CHAT_MESSAGE, handleChatMessage);
     socket.on(EVENTS.DRAW_SYNC, handleDrawSync);
     socket.on(EVENTS.DRAW_STROKE_CHUNK, handleDrawChunk);
     socket.on(EVENTS.DRAW_FILL, handleDrawFill);
@@ -153,6 +180,9 @@ export function App() {
       socket.off(EVENTS.ROOM_STATE, handleRoomState);
       socket.off(EVENTS.ROOM_NOTICE, handleNotice);
       socket.off(EVENTS.ROOM_ERROR, handleError);
+      socket.off(EVENTS.GAME_WORD_CHOICES, handleWordChoices);
+      socket.off(EVENTS.GAME_SECRET_WORD, handleSecretWord);
+      socket.off(EVENTS.CHAT_MESSAGE, handleChatMessage);
       socket.off(EVENTS.DRAW_SYNC, handleDrawSync);
       socket.off(EVENTS.DRAW_STROKE_CHUNK, handleDrawChunk);
       socket.off(EVENTS.DRAW_FILL, handleDrawFill);
@@ -185,6 +215,9 @@ export function App() {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setMessages([]);
+    setSecretWord(null);
+    setWordChoices(null);
 
     socket.emit(
       EVENTS.ROOM_CREATE,
@@ -223,6 +256,9 @@ export function App() {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setMessages([]);
+    setSecretWord(null);
+    setWordChoices(null);
 
     socket.emit(
       EVENTS.ROOM_JOIN,
@@ -264,16 +300,41 @@ export function App() {
     const socket = socketRef.current;
     if (!socket) return;
     setError(null);
+    setMessages([]);
     socket.emit(EVENTS.GAME_START, (res) => {
-      if (!res.ok) {
-        if (res.code === 'NOT_IMPLEMENTED') {
-          setNotice({ message: res.error, tone: 'info' });
-        } else {
-          setError(res.error);
-        }
+      if (res && !res.ok) {
+        setError(res.error);
       }
     });
   }
+
+  function handleChooseWord(index: number) {
+    const socket = socketRef.current;
+    if (!socket) return;
+    socket.emit(EVENTS.GAME_CHOOSE_WORD, { index }, (res) => {
+      if (res && !res.ok) {
+        setError(res.error);
+      }
+    });
+  }
+
+  function handleReturnLobby() {
+    const socket = socketRef.current;
+    if (!socket) return;
+    socket.emit(EVENTS.GAME_RETURN_LOBBY, (res) => {
+      if (res && !res.ok) {
+        setError(res.error);
+      }
+    });
+  }
+
+  const handleSendChat = useCallback((text: string) => {
+    socketRef.current?.emit(EVENTS.CHAT_SEND, { text }, (res) => {
+      if (res && !res.ok) {
+        setError(res.error);
+      }
+    });
+  }, []);
 
   function handleLeaveRoom() {
     const socket = socketRef.current;
@@ -282,6 +343,9 @@ export function App() {
     setRoom(null);
     setPlayerId(null);
     setInitialDrawingCommands([]);
+    setMessages([]);
+    setSecretWord(null);
+    setWordChoices(null);
     setError(null);
     setNotice(null);
     setUrlRoomCode(null);
@@ -312,6 +376,29 @@ export function App() {
   }, []);
 
   if (room && playerId) {
+    if (room.phase !== 'LOBBY') {
+      return (
+        <GameView
+          room={room}
+          playerId={playerId}
+          messages={messages}
+          secretWord={secretWord}
+          wordChoices={wordChoices}
+          error={error}
+          drawingBoardRef={drawingBoardRef}
+          initialDrawingCommands={initialDrawingCommands}
+          onStrokeChunk={handleStrokeChunk}
+          onDrawFill={handleDrawFill}
+          onDrawClear={handleDrawClear}
+          onDrawUndo={handleDrawUndo}
+          onChooseWord={handleChooseWord}
+          onReturnLobby={handleReturnLobby}
+          onSendChat={handleSendChat}
+          onLeaveRoom={handleLeaveRoom}
+        />
+      );
+    }
+
     return (
       <LobbyView
         room={room}

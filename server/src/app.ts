@@ -17,13 +17,16 @@ import {
   type ServerToClientEvents,
 } from '@terivobatein/shared';
 import { SlidingWindowRateLimiter } from './RateLimiter.js';
+import type { RoomTimingConfig } from './Room.js';
 import { RoomManager } from './RoomManager.js';
+import { WordService } from './WordService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ServerAppOptions {
   corsOrigin?: string | string[] | boolean;
   clientDistPath?: string;
+  roomTimings?: Partial<RoomTimingConfig>;
 }
 
 export function createServerApp(options: ServerAppOptions = {}) {
@@ -44,7 +47,36 @@ export function createServerApp(options: ServerAppOptions = {}) {
     maxHttpBufferSize: 128 * 1024,
   });
 
-  const roomManager = new RoomManager();
+  const wordService = new WordService();
+  const roomManager = new RoomManager({
+    wordService,
+    timings: options.roomTimings,
+    callbacks: {
+      onStateChange: (room) => {
+        io.to(room.code).emit(EVENTS.ROOM_STATE, room.getSnapshot());
+      },
+      onCanvasReset: (room) => {
+        io.to(room.code).emit(EVENTS.DRAW_SYNC, { commands: [] });
+      },
+      onWordChoices: (socketId, words, expiresAt) => {
+        io.to(socketId).emit(EVENTS.GAME_WORD_CHOICES, { words, expiresAt });
+      },
+      onSecretWord: (socketId, word) => {
+        io.to(socketId).emit(EVENTS.GAME_SECRET_WORD, { word });
+      },
+      onChatToAll: (room, message) => {
+        io.to(room.code).emit(EVENTS.CHAT_MESSAGE, message);
+      },
+      onChatToSocket: (socketId, message) => {
+        io.to(socketId).emit(EVENTS.CHAT_MESSAGE, message);
+      },
+      onChatToSockets: (socketIds, message) => {
+        for (const sid of socketIds) {
+          io.to(sid).emit(EVENTS.CHAT_MESSAGE, message);
+        }
+      },
+    },
+  });
   const settingsRateLimiter = new SlidingWindowRateLimiter(
     GAME_CONFIG.SETTINGS_RATE_LIMIT_WINDOW_MS,
     GAME_CONFIG.SETTINGS_RATE_LIMIT_MAX_UPDATES,
@@ -52,6 +84,10 @@ export function createServerApp(options: ServerAppOptions = {}) {
   const drawRateLimiter = new SlidingWindowRateLimiter(
     GAME_CONFIG.DRAW_RATE_LIMIT_WINDOW_MS,
     GAME_CONFIG.DRAW_RATE_LIMIT_MAX_EVENTS,
+  );
+  const chatRateLimiter = new SlidingWindowRateLimiter(
+    GAME_CONFIG.CHAT_RATE_LIMIT_WINDOW_MS,
+    GAME_CONFIG.CHAT_RATE_LIMIT_MAX_MESSAGES,
   );
 
   app.get('/healthz', (_req, res) => {
@@ -87,15 +123,29 @@ export function createServerApp(options: ServerAppOptions = {}) {
       if (result.newHostId) {
         const nextHost = result.room.getPlayer(result.newHostId);
         if (nextHost) {
+          const text = `${result.removed.name} left. ${nextHost.name} is now the host.`;
           io.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
-            message: `${result.removed.name} left. ${nextHost.name} is now the host.`,
+            message: text,
             tone: 'info',
+          });
+          io.to(result.room.code).emit(EVENTS.CHAT_MESSAGE, {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            kind: 'system',
+            text,
+            timestamp: Date.now(),
           });
         }
       } else {
+        const text = `${result.removed.name} left the room.`;
         io.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
-          message: `${result.removed.name} left the room.`,
+          message: text,
           tone: 'info',
+        });
+        io.to(result.room.code).emit(EVENTS.CHAT_MESSAGE, {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          kind: 'system',
+          text,
+          timestamp: Date.now(),
         });
       }
     }
@@ -192,9 +242,16 @@ export function createServerApp(options: ServerAppOptions = {}) {
       const drawingCommands = result.room.drawingLog.getCommands();
       io.to(result.room.code).emit(EVENTS.ROOM_STATE, snapshot);
       socket.emit(EVENTS.DRAW_SYNC, { commands: drawingCommands });
+      result.room.sendPrivateStateTo(result.player);
       socket.to(result.room.code).emit(EVENTS.ROOM_NOTICE, {
         message: `${result.player.name} joined the lobby.`,
         tone: 'info',
+      });
+      io.to(result.room.code).emit(EVENTS.CHAT_MESSAGE, {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: 'system',
+        text: `${result.player.name} joined the room.`,
+        timestamp: Date.now(),
       });
       ack({
         ok: true,
@@ -321,29 +378,73 @@ export function createServerApp(options: ServerAppOptions = {}) {
         return;
       }
 
-      if (!context.room.isHost(context.playerId)) {
-        reply?.({ ok: false, error: 'Only the host can start the game.' });
+      const result = context.room.startGame(context.playerId);
+      if (!result.ok) {
+        reply?.({ ok: false, error: result.error });
+        return;
+      }
+      reply?.({ ok: true });
+    });
+
+    socket.on(EVENTS.GAME_CHOOSE_WORD, (payload, ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
         return;
       }
 
-      if (context.room.playerCount < GAME_CONFIG.MIN_PLAYERS_TO_START) {
-        reply?.({
-          ok: false,
-          error: `Need at least ${GAME_CONFIG.MIN_PLAYERS_TO_START} players to start.`,
-        });
+      const index = typeof payload?.index === 'number' ? payload.index : -1;
+      const result = context.room.chooseWord(context.playerId, index);
+      if (!result.ok) {
+        reply?.({ ok: false, error: result.error });
+        return;
+      }
+      reply?.({ ok: true });
+    });
+
+    socket.on(EVENTS.GAME_RETURN_LOBBY, (ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
         return;
       }
 
-      reply?.({
-        ok: false,
-        error: 'Game loop starts in Milestone 4 — lobby sync is ready!',
-        code: 'NOT_IMPLEMENTED',
-      });
+      const result = context.room.returnToLobby(context.playerId);
+      if (!result.ok) {
+        reply?.({ ok: false, error: result.error });
+        return;
+      }
+      reply?.({ ok: true });
+    });
+
+    socket.on(EVENTS.CHAT_SEND, (payload, ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+
+      if (!chatRateLimiter.allow(socket.id)) {
+        reply?.({ ok: false, error: 'Slow down! Sending messages too fast.' });
+        return;
+      }
+
+      const rawText = typeof payload?.text === 'string' ? payload.text : '';
+      const result = context.room.handleChat(context.playerId, rawText);
+      if (!result.ok) {
+        reply?.({ ok: false, error: result.error });
+        return;
+      }
+      reply?.({ ok: true });
     });
 
     socket.on('disconnect', () => {
       settingsRateLimiter.clear(socket.id);
       drawRateLimiter.clear(socket.id);
+      chatRateLimiter.clear(socket.id);
       handleLeave(socket);
     });
   });

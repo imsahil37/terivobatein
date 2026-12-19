@@ -62,6 +62,29 @@
   - Extended `server/src/drawing.test.ts` with clamped fill relay, non-drawer fill rejection, and undo-fill check. Total Vitest suite: **17/17 passing**.
   - Verified in **3 real Chromium Headless Shell tabs** (2 desktop + 1 mobile late joiner): draw closed box → yellow fill inside → undo → green fill inside → blue fill outside → mobile late-joiner replay, all with **0 differing pixels (`maxDiff=0`)** and zero console/page errors.
 
+### Milestone 4: Game loop
+- **Original word list** (`server/src/words.ts`):
+  - Hand-curated original drawable word list of 1,500+ unique entries across animals, food, household, clothing, nature/space, vehicles, places, tools/tech, sports/music, people/fantasy, body, actions/verbs, and everyday objects (including multi-word and hyphenated terms like `ice cream`, `t-shirt`, `merry-go-round`).
+- **Shared game & chat protocol** (`shared/src/types.ts`):
+  - Added `TurnPlayerScore`, `ChatMessage`, `ChatMessageKind`, `WordChoicesPayload`, `SecretWordPayload`, `rank` on `PlayerSummary`, timer/hint/reveal/score fields on `RoomSnapshot`, and events `GAME_WORD_CHOICES`, `GAME_CHOOSE_WORD`, `GAME_SECRET_WORD`, `GAME_RETURN_LOBBY`, `CHAT_SEND`, `CHAT_MESSAGE`.
+- **Server game services** (`server/src/`):
+  - `WordService.ts`: merges custom words with built-in pool (or custom-only when `>= 10` words) and picks choices without repeats within a game.
+  - `GuessService.ts`: NFKD Unicode/diacritic/whitespace/case normalization + iterative Levenshtein close-guess check (`<= 1`).
+  - `ScoreService.ts`: time-scaled guesser points (`50–500`), rounded-average drawer points (`0` if nobody guesses), and competition ranking where ties share rank.
+  - `HintService.ts`: blank pattern formatter preserving literal spaces/hyphens, skips very short words (`< 3` letters), evenly spaced reveal schedule that always leaves blanks remaining.
+- **Server state machine** (`Room.ts`, `RoomManager.ts`, `app.ts`):
+  - Drives `LOBBY` → `CHOOSING_WORD` → `DRAWING` → `TURN_END` → `GAME_END` → `LOBBY` with server-owned timers and optional `roomTimings` override for fast automated testing.
+  - Auto-picks a random word if the drawer doesn't pick in time; drops timer to `30 s` on first correct guess; ends turn immediately when all non-drawers guess or drawer leaves (with `0` drawer points); returns to lobby if `< 2` players remain or on `GAME_END` timeout/host click with scores reset.
+  - Chat box handles guessing, hides correct guess text, sends close-guess hints only to the guesser, isolates private drawer+guessed chat from unguessed players, and rate-limits chat (`CHAT_RATE_LIMIT_*`, max 100 chars).
+  - Security: secret word and word choices are sent strictly to the drawer's socket; `settings.customWordsRaw` is masked (`''`) during active games so guessers cannot inspect custom words via DevTools; `TURN_END` state emits before the reveal system chat line.
+- **Client game UI** (`client/src/`):
+  - `components/ChatPanel.tsx`: single chat/guess input with color-coded `chat`, `private_chat` (`[G]`), `system`, `correct`, and `close` messages.
+  - `components/GameView.tsx`: skribbl.io-style 3-column desktop layout (ranked players left, canvas + top round/timer/word bar center, chat right) with overlays for word choice, turn-end word reveal & score gains, and top-3 podium + host Return to Lobby button.
+- **Tests & browser verification**:
+  - `server/src/services.test.ts` (6 unit test suites confirming `>= 1,500` unique built-in words, custom word merging/no-repeat, normalization, Levenshtein close guess, scoring & tie ranking, hint formatting & caps).
+  - `server/src/game-bot.test.ts`: scripted 3-player Socket.IO bot playing 2 full rounds (6 turns) verifying close-guess isolation, correct guess hiding, private chat isolation, auto-pick word timeout, zero-point drawer turn, exact rounded-average drawer points, zero word repeats, **zero secret-word leaks**, `GAME_END`, and auto-return to `LOBBY` with reset scores. Total Vitest suite: **24/24 passing**.
+  - Verified in **3 real Chromium Headless Shell tabs** (drawer, guessed player, still-guessing player): confirmed word choice, blanks vs secret word, live stroke sync, timer dropping to `30` on first guess, green row highlight, private chat isolation, turn-end reveal & score math (`(498+212)/2 = 355`), and zero console/page errors.
+
 ## Decisions made
 - **Git repository already existed**: Initial commit (`9642a0d`) was already present on `master`, so `git init` was skipped.
 - **Room code format**: 5-character uppercase codes from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (ambiguous `O`, `0`, `I`, `1`, `L` excluded).
@@ -82,8 +105,14 @@
 - **Color swatch with Fill active**: Clicking a palette swatch while `tool === 'fill'` keeps Fill selected (matching skribbl.io); clicking a swatch while `tool === 'eraser'` switches back to Brush.
 - **Keyboard shortcuts**: Added `F` and `G` for Fill (alongside `B` brush, `E` eraser, `Ctrl/Cmd+Z` undo).
 
+- **Masking `customWordsRaw` during active games**: The bot leak-checker caught that `room:state` carried `settings.customWordsRaw` during `DRAWING`. Fixed by blanking `customWordsRaw` in snapshots whenever `phase !== 'LOBBY'` while preserving `customWordCount` and keeping the real list on the server.
+- **Reveal ordering on `TURN_END`**: Emit `ROOM_STATE` (`phase: 'TURN_END'`) before the `"The word was: ..."` system chat line so clients never receive the revealed word while still in `DRAWING`.
+- **Hint cap formula**: At most `Math.min(hintLimit, Math.floor((revealableLetters - 1) / 2))`, skipping words shorter than 3 letters, so hints help without revealing the whole word.
+- **Fast test timings**: Added optional `roomTimings` on `createServerApp()` so the 3-player bot test executes a full 6-turn game in ~4 seconds while production uses `GAME_CONFIG` defaults.
+
 ## Known issues / follow-ups
-- Full session-token reconnection grace period (30 s seat hold so a refreshing host keeps the crown even with other players present) and mid-game join are scheduled for Milestone 5.
+- Full session-token reconnection grace period (30 s seat hold so a refreshing host keeps the crown even with other players present), mid-game join polishing, vote kick, and host kick are scheduled for Milestone 5.
+- On 1360px desktop, `"Alice (you)"` in the left players column truncates slightly when both pencil and crown icons are visible; polish in Milestone 6.
 
 ## Next
-- **Milestone 4: Game loop** — original 1,500+ word list + custom words, turn order, word choice, server timer, hints, guessing with Unicode/diacritic normalization and close-guess detection, private guesser/drawer chat, scoring, turn-end and game-end podium screens, and a scripted 3-player Socket.IO bot test verifying scoring and zero secret-word leaks.
+- **Milestone 5: Robustness** — drawer disconnect, host handoff, 30 s session-token reconnection seat hold, mid-game join, vote kick & direct host kick, rate-limit hardening, and empty-room cleanup tests.

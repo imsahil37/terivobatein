@@ -4,7 +4,8 @@ import {
   normalizeRoomCode,
   type AvatarConfig,
 } from '@terivobatein/shared';
-import { Room, type PlayerRecord } from './Room.js';
+import { Room, type PlayerRecord, type RoomCallbacks, type RoomTimingConfig } from './Room.js';
+import type { WordService } from './WordService.js';
 
 export interface SocketMembership {
   roomCode: string;
@@ -15,6 +16,14 @@ export class RoomManager {
   private readonly rooms = new Map<string, Room>();
   private readonly socketMembership = new Map<string, SocketMembership>();
   private readonly cleanupTimers = new Map<string, NodeJS.Timeout>();
+
+  constructor(
+    private readonly options: {
+      wordService?: WordService;
+      timings?: Partial<RoomTimingConfig>;
+      callbacks?: RoomCallbacks;
+    } = {},
+  ) {}
 
   get roomCount(): number {
     return this.rooms.size;
@@ -45,7 +54,11 @@ export class RoomManager {
   }): { room: Room; player: PlayerRecord } {
     this.leaveBySocket(params.socketId);
     const code = this.generateUniqueCode();
-    const room = new Room(code);
+    const room = new Room(code, {
+      wordService: this.options.wordService,
+      timings: this.options.timings,
+      callbacks: this.options.callbacks,
+    });
     const player = room.addPlayer(params);
     this.rooms.set(code, room);
     this.socketMembership.set(params.socketId, { roomCode: code, playerId: player.id });
@@ -134,6 +147,7 @@ export class RoomManager {
     const timer = setTimeout(() => {
       const room = this.rooms.get(code);
       if (room && room.isEmpty) {
+        room.dispose();
         this.rooms.delete(code);
       }
       this.cleanupTimers.delete(code);
@@ -155,5 +169,8 @@ export class RoomManager {
       clearTimeout(timer);
     }
     this.cleanupTimers.clear();
+    for (const room of this.rooms.values()) {
+      room.dispose();
+    }
   }
 }

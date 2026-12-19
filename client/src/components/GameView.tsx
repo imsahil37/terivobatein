@@ -1,0 +1,336 @@
+import { useEffect, useState, type RefObject } from 'react';
+import {
+  GAME_CONFIG,
+  type ChatMessage,
+  type DrawingCommand,
+  type FillPayload,
+  type RoomSnapshot,
+  type StrokeChunkPayload,
+  type WordChoicesPayload,
+} from '@terivobatein/shared';
+import { AvatarSvg, CrownIcon, PencilIcon } from './AvatarSvg';
+import { ChatPanel } from './ChatPanel';
+import { DrawingBoard, type DrawingBoardHandle } from './DrawingBoard';
+
+interface GameViewProps {
+  room: RoomSnapshot;
+  playerId: string;
+  messages: ChatMessage[];
+  secretWord: string | null;
+  wordChoices: WordChoicesPayload | null;
+  error: string | null;
+  drawingBoardRef: RefObject<DrawingBoardHandle | null>;
+  initialDrawingCommands: DrawingCommand[];
+  onStrokeChunk: (chunk: StrokeChunkPayload) => void;
+  onDrawFill: (payload: FillPayload) => void;
+  onDrawClear: () => void;
+  onDrawUndo: () => void;
+  onChooseWord: (index: number) => void;
+  onReturnLobby: () => void;
+  onSendChat: (text: string) => void;
+  onLeaveRoom: () => void;
+}
+
+function useSecondsRemaining(endsAt: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!endsAt) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [endsAt]);
+
+  if (!endsAt) return 0;
+  return Math.max(0, Math.ceil((endsAt - now) / 1000));
+}
+
+function formatWordLengths(hint: string): string {
+  return hint
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .map((part) => part.length)
+    .join(', ');
+}
+
+export function GameView({
+  room,
+  playerId,
+  messages,
+  secretWord,
+  wordChoices,
+  error,
+  drawingBoardRef,
+  initialDrawingCommands,
+  onStrokeChunk,
+  onDrawFill,
+  onDrawClear,
+  onDrawUndo,
+  onChooseWord,
+  onReturnLobby,
+  onSendChat,
+  onLeaveRoom,
+}: GameViewProps) {
+  const me = room.players.find((p) => p.id === playerId);
+  const isHost = Boolean(me?.isHost);
+  const isDrawer = room.turnDrawerId !== null && room.turnDrawerId === playerId;
+  const activeDrawer = room.players.find((p) => p.id === room.turnDrawerId);
+  const canDraw = room.phase === 'DRAWING' && isDrawer;
+  const secondsLeft = useSecondsRemaining(room.phaseEndsAt);
+  const isUrgent =
+    room.phase === 'DRAWING' && secondsLeft <= GAME_CONFIG.COUNTDOWN_TICK_START_SEC;
+
+  const privateChatActive =
+    room.phase === 'DRAWING' && (isDrawer || Boolean(me?.hasGuessed));
+
+  const chatPlaceholder = privateChatActive
+    ? 'Private chat with drawer & guessers...'
+    : room.phase === 'DRAWING'
+      ? 'Type your guess here...'
+      : 'Chat with the room...';
+
+  const podium = room.players.slice(0, 3);
+  const podiumOrder = [podium[1], podium[0], podium[2]]; // 2nd, 1st, 3rd visual layout
+
+  return (
+    <main className="game-page">
+      <header className="game-topbar card">
+        <div className="topbar-left">
+          <div className={`timer-badge ${isUrgent ? 'is-urgent' : ''}`} data-testid="game-timer">
+            {secondsLeft}
+          </div>
+          <div className="round-badge" data-testid="game-round">
+            Round {room.round} / {room.totalRounds}
+          </div>
+        </div>
+
+        <div className="word-banner" data-testid="word-banner">
+          {room.phase === 'CHOOSING_WORD' && (
+            <span className="word-status-text">
+              {isDrawer
+                ? 'Choose a word to draw!'
+                : `${activeDrawer?.name ?? 'Player'} is choosing a word...`}
+            </span>
+          )}
+          {room.phase === 'DRAWING' && isDrawer && secretWord && (
+            <div className="secret-word-wrap">
+              <span className="draw-this-label">Draw this:</span>
+              <strong className="secret-word-text" data-testid="secret-word">
+                {secretWord}
+              </strong>
+            </div>
+          )}
+          {room.phase === 'DRAWING' && !isDrawer && room.wordHint && (
+            <div className="hint-wrap">
+              <span className="hint-label">Guess this:</span>
+              <span className="word-hint-tiles" data-testid="word-hint">
+                {Array.from(room.wordHint).map((ch, idx) =>
+                  ch === ' ' ? (
+                    <span key={idx} className="hint-space" />
+                  ) : ch === '-' ? (
+                    <span key={idx} className="hint-hyphen">-</span>
+                  ) : (
+                    <span key={idx} className={`hint-char ${ch === '_' ? 'is-blank' : 'is-revealed'}`}>
+                      {ch}
+                    </span>
+                  ),
+                )}
+              </span>
+              <span className="hint-len">({formatWordLengths(room.wordHint)})</span>
+            </div>
+          )}
+          {room.phase === 'TURN_END' && room.revealedWord && (
+            <div className="secret-word-wrap">
+              <span className="draw-this-label">The word was:</span>
+              <strong className="secret-word-text" data-testid="revealed-word">
+                {room.revealedWord}
+              </strong>
+            </div>
+          )}
+          {room.phase === 'GAME_END' && (
+            <span className="word-status-text">Game Over — Final Standings!</span>
+          )}
+        </div>
+
+        <div className="topbar-right">
+          <span className="room-code-mini">{room.code}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
+            Leave
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="error-banner" role="alert">
+          {error}
+        </div>
+      )}
+
+      <div className="game-grid">
+        {/* Players column */}
+        <section className="card game-players-panel">
+          <div className="panel-header">
+            <h2>Players</h2>
+            <span className="count-badge">{room.players.length}</span>
+          </div>
+          <ul className="player-list" data-testid="game-player-list">
+            {room.players.map((player) => (
+              <li
+                key={player.id}
+                className={`player-row ${player.id === playerId ? 'is-me' : ''} ${
+                  player.hasGuessed && room.phase === 'DRAWING' ? 'is-guessed' : ''
+                }`}
+                data-testid={`player-row-${player.id}`}
+              >
+                <span className="player-rank">#{player.rank}</span>
+                <AvatarSvg avatar={player.avatar} size={38} />
+                <div className="player-meta">
+                  <span className="player-name">
+                    {player.name}
+                    {player.id === playerId && <span className="you-tag"> (you)</span>}
+                  </span>
+                  <span className="player-score">{player.score} pts</span>
+                </div>
+                <div className="player-badges">
+                  {player.isDrawing && (
+                    <span className="drawer-pencil" title="Drawing">
+                      <PencilIcon size={17} />
+                    </span>
+                  )}
+                  {player.isHost && (
+                    <span className="host-crown" title="Host">
+                      <CrownIcon size={18} />
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        {/* Center canvas + overlays */}
+        <section className="card game-canvas-panel">
+          <div className="canvas-overlay-wrap">
+            <DrawingBoard
+              key={`${room.code}-${room.round}-${room.turnDrawerId ?? 'none'}`}
+              ref={drawingBoardRef}
+              canDraw={canDraw}
+              drawerName={activeDrawer?.name ?? 'drawer'}
+              initialCommands={initialDrawingCommands}
+              onStrokeChunk={onStrokeChunk}
+              onFill={onDrawFill}
+              onClear={onDrawClear}
+              onUndo={onDrawUndo}
+            />
+
+            {room.phase === 'CHOOSING_WORD' && (
+              <div className="canvas-overlay" data-testid="overlay-choosing-word">
+                {isDrawer && wordChoices ? (
+                  <div className="overlay-card">
+                    <h3>Choose a word ({secondsLeft}s)</h3>
+                    <div className="word-choice-list">
+                      {wordChoices.words.map((word, idx) => (
+                        <button
+                          key={word}
+                          type="button"
+                          className="btn btn-secondary word-choice-btn"
+                          data-testid={`word-choice-${idx}`}
+                          onClick={() => onChooseWord(idx)}
+                        >
+                          {word}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="overlay-card">
+                    {activeDrawer && <AvatarSvg avatar={activeDrawer.avatar} size={64} />}
+                    <h3>{activeDrawer?.name ?? 'Player'} is choosing a word...</h3>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {room.phase === 'TURN_END' && (
+              <div className="canvas-overlay" data-testid="overlay-turn-end">
+                <div className="overlay-card">
+                  <p className="overlay-eyebrow">The word was</p>
+                  <h3 className="overlay-word">{room.revealedWord ?? '—'}</h3>
+                  <ul className="turn-scores-list">
+                    {(room.turnScores ?? []).map((entry) => (
+                      <li key={entry.playerId} className="turn-score-row">
+                        <span>
+                          {entry.name}
+                          {entry.isDrawer && <small className="drawer-tag"> (drawer)</small>}
+                        </span>
+                        <strong className={entry.gained > 0 ? 'gain-pos' : 'gain-zero'}>
+                          +{entry.gained}
+                        </strong>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="overlay-sub">Next turn in {secondsLeft}s...</p>
+                </div>
+              </div>
+            )}
+
+            {room.phase === 'GAME_END' && (
+              <div className="canvas-overlay" data-testid="overlay-game-end">
+                <div className="overlay-card podium-card">
+                  <h3>Game Over!</h3>
+                  <div className="podium-row">
+                    {podiumOrder.map((player, visualIdx) => {
+                      if (!player) return <div key={`slot-${visualIdx}`} className="podium-slot is-empty" />;
+                      const place = visualIdx === 1 ? 1 : visualIdx === 0 ? 2 : 3;
+                      return (
+                        <div key={player.id} className={`podium-slot place-${place}`}>
+                          <AvatarSvg avatar={player.avatar} size={place === 1 ? 56 : 46} />
+                          <span className="podium-name">{player.name}</span>
+                          <span className="podium-score">{player.score} pts</span>
+                          <div className="podium-block">#{player.rank}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {room.players.length > 3 && (
+                    <ul className="turn-scores-list">
+                      {room.players.slice(3).map((p) => (
+                        <li key={p.id} className="turn-score-row">
+                          <span>#{p.rank} {p.name}</span>
+                          <strong>{p.score} pts</strong>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  <div className="game-end-actions">
+                    <span className="overlay-sub">Returning to lobby in {secondsLeft}s...</span>
+                    {isHost && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        data-testid="return-lobby-btn"
+                        onClick={onReturnLobby}
+                      >
+                        Return to Lobby Now
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right chat panel */}
+        <ChatPanel
+          messages={messages}
+          placeholder={chatPlaceholder}
+          privateMode={privateChatActive}
+          onSend={onSendChat}
+        />
+      </div>
+    </main>
+  );
+}
