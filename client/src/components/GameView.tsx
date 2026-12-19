@@ -13,6 +13,8 @@ import { AvatarSvg, CrownIcon, PencilIcon } from './AvatarSvg';
 import { ChatPanel } from './ChatPanel';
 import { DrawingBoard, type DrawingBoardHandle } from './DrawingBoard';
 import { MuteButton } from './MuteButton';
+import { VoiceControls } from './VoiceControls';
+import type { VoiceConnectionState, VoiceParticipantState } from '../voice/VoiceProvider';
 
 interface GameViewProps {
   room: RoomSnapshot;
@@ -34,6 +36,16 @@ interface GameViewProps {
   onVoteKick: (targetId: string) => void;
   onHostKick: (targetId: string) => void;
   onToggleMute: () => void;
+  voiceState: VoiceConnectionState;
+  voiceMuted: boolean;
+  voiceAutoMuted: boolean;
+  voiceError: string | null;
+  speakingIds: ReadonlySet<string>;
+  voiceParticipants: VoiceParticipantState[];
+  onJoinVoice: () => void;
+  onLeaveVoice: () => void;
+  onToggleVoiceMute: () => void;
+  onSetParticipantVolume: (identity: string, volume: number) => void;
   onLeaveRoom: () => void;
 }
 
@@ -79,6 +91,16 @@ export function GameView({
   onVoteKick,
   onHostKick,
   onToggleMute,
+  voiceState,
+  voiceMuted,
+  voiceAutoMuted,
+  voiceError,
+  speakingIds,
+  voiceParticipants,
+  onJoinVoice,
+  onLeaveVoice,
+  onToggleVoiceMute,
+  onSetParticipantVolume,
   onLeaveRoom,
 }: GameViewProps) {
   const me = room.players.find((p) => p.id === playerId);
@@ -258,12 +280,25 @@ export function GameView({
             <h2>Players</h2>
             <span className="count-badge">{room.players.length}</span>
           </div>
+          <div className="players-voice-bar">
+            <VoiceControls
+              state={voiceState}
+              muted={voiceMuted}
+              autoMuted={voiceAutoMuted}
+              error={voiceError}
+              onJoin={onJoinVoice}
+              onLeave={onLeaveVoice}
+              onToggleMute={onToggleVoiceMute}
+            />
+          </div>
           <ul className="player-list" data-testid="game-player-list">
             {room.players.map((player) => {
               const votes = room.kickVotes[player.id] ?? 0;
               const canVoteKick =
                 !isHost && player.id !== playerId && room.players.filter((p) => p.connected).length >= 3;
               const canHostKick = isHost && player.id !== playerId;
+              const isSpeaking = speakingIds.has(player.id);
+              const voiceInfo = voiceParticipants.find((vp) => vp.identity === player.id);
               return (
                 <li
                   key={player.id}
@@ -272,51 +307,74 @@ export function GameView({
                   } ${!player.connected ? 'is-offline' : ''}`}
                   data-testid={`player-row-${player.id}`}
                 >
-                  <span className="player-rank">#{player.rank}</span>
-                  <AvatarSvg avatar={player.avatar} size={38} />
-                  <div className="player-meta">
-                    <span className="player-name">
-                      {player.name}
-                      {player.id === playerId && <span className="you-tag"> (you)</span>}
+                  <div className="player-row-main">
+                    <span className="player-rank">#{player.rank}</span>
+                    <span className={`avatar-ring ${isSpeaking ? 'is-speaking' : ''}`}>
+                      <AvatarSvg avatar={player.avatar} size={38} />
                     </span>
-                    <span className="player-score">
-                      {!player.connected ? 'Reconnecting...' : `${player.score} pts`}
-                    </span>
-                  </div>
-                  <div className="player-badges">
-                    {player.isDrawing && (
-                      <span className="drawer-pencil" title="Drawing">
-                        <PencilIcon size={17} />
+                    <div className="player-meta">
+                      <span className="player-name">
+                        {player.name}
+                        {player.id === playerId && <span className="you-tag"> (you)</span>}
                       </span>
-                    )}
-                    {player.isHost && (
-                      <span className="host-crown" title="Host">
-                        <CrownIcon size={18} />
+                      <span className="player-score">
+                        {!player.connected ? 'Reconnecting...' : `${player.score} pts`}
+                        {voiceInfo && (
+                          <span className={`voice-mini-tag ${voiceInfo.isMuted ? 'is-muted' : ''}`}>
+                            {voiceInfo.isMuted ? ' · muted' : ' · voice'}
+                          </span>
+                        )}
                       </span>
-                    )}
-                    {canHostKick && (
-                      <button
-                        type="button"
-                        className="kick-btn"
-                        title={`Kick ${player.name}`}
-                        data-testid={`kick-btn-${player.id}`}
-                        onClick={() => onHostKick(player.id)}
-                      >
-                        ✕
-                      </button>
-                    )}
-                    {canVoteKick && (
-                      <button
-                        type="button"
-                        className="kick-btn is-vote"
-                        title={`Vote to kick ${player.name}`}
-                        data-testid={`votekick-btn-${player.id}`}
-                        onClick={() => onVoteKick(player.id)}
-                      >
-                        {votes > 0 ? `${votes}/${room.kickVotesNeeded}` : '⚑'}
-                      </button>
-                    )}
+                    </div>
+                    <div className="player-badges">
+                      {player.isDrawing && (
+                        <span className="drawer-pencil" title="Drawing">
+                          <PencilIcon size={17} />
+                        </span>
+                      )}
+                      {player.isHost && (
+                        <span className="host-crown" title="Host">
+                          <CrownIcon size={18} />
+                        </span>
+                      )}
+                      {canHostKick && (
+                        <button
+                          type="button"
+                          className="kick-btn"
+                          title={`Kick ${player.name}`}
+                          data-testid={`kick-btn-${player.id}`}
+                          onClick={() => onHostKick(player.id)}
+                        >
+                          ✕
+                        </button>
+                      )}
+                      {canVoteKick && (
+                        <button
+                          type="button"
+                          className="kick-btn is-vote"
+                          title={`Vote to kick ${player.name}`}
+                          data-testid={`votekick-btn-${player.id}`}
+                          onClick={() => onVoteKick(player.id)}
+                        >
+                          {votes > 0 ? `${votes}/${room.kickVotesNeeded}` : '⚑'}
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {voiceInfo && !voiceInfo.isLocal && (
+                    <label className="volume-slider-row">
+                      <span>Vol {Math.round(voiceInfo.volume * 100)}%</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={voiceInfo.volume}
+                        aria-label={`Volume for ${player.name}`}
+                        onChange={(e) => onSetParticipantVolume(player.id, Number(e.target.value))}
+                      />
+                    </label>
+                  )}
                 </li>
               );
             })}

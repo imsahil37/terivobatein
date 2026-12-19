@@ -125,6 +125,22 @@
   - `npm run build` passed cleanly; `npm test`: **27/27 passing**.
   - Verified **laptop (1360×860) + phone (390×844 touch)** live game in Chromium Headless Shell: avatar builder steppers, mute toggle persistence across reload, live drawing & mobile Chat/Players tab switching, guessing to turn end, desktop name non-truncation, and `"Waking up the server..."` banner when Socket.IO is unreachable — zero console/page errors.
 
+### Milestone 7: Voice
+- **Security & dependencies**:
+  - Added `*.env` to `.gitignore` so `terivobatein.env` can never be committed.
+  - Installed `livekit-server-sdk` (server) and `livekit-client` (client).
+- **Server token endpoint** (`server/src/app.ts`, `index.ts`):
+  - Loads `.env` and optional `terivobatein.env` without ever logging secrets.
+  - `POST /api/voice-token`: validates room existence, rate-limits (`VOICE_TOKEN_RATE_LIMIT_*`), rejects kicked tokens and non-members (`403`), returns `503` cleanly when unconfigured, and issues a short-lived `AccessToken` JWT scoped to `terivobatein-<roomCode>` (`canPublish: true`, `canSubscribe: true`, `canPublishData: false`).
+  - Added `voiceConfigured` boolean to `GET /healthz`.
+- **Client voice architecture & UI** (`client/src/`):
+  - `voice/VoiceProvider.ts`: swappable audio-only voice interface (`join`, `leave`, `setMuted`, `setParticipantVolume`, state/speaking/participants/error listeners).
+  - `voice/LiveKitVoiceProvider.ts`: `livekit-client` adapter with echo cancellation, noise suppression, auto gain control, Safari/iOS-friendly mic prompt inside user gesture, `startAudio()`, hidden managed `<audio>` elements, and per-participant volume control.
+  - `components/VoiceControls.tsx`, `App.tsx`, `LobbyView.tsx`, `GameView.tsx`, `styles.css`: visible **Join voice**, **Mic On/Off**, and **Leave voice** buttons; green speaking-indicator ring around avatars; per-player volume slider on remote players in voice; automatic drawer muting during their own drawing turn when `autoMuteDrawer` is enabled (preserving manual mute).
+- **Tests & live verification**:
+  - `server/src/voice.test.ts` (2 security integration tests covering 400/403/404/503, cross-room rejection, JWT claim verification, and ensuring API secrets never leak). Total Vitest suite: **29/29 passing**.
+  - Verified **2 real Chromium Headless Shell tabs** (with fake mic streams) connecting live to **LiveKit Cloud** via `terivobatein.env`: both obtained HTTP 200 tokens, joined the voice room, displayed each other's per-player `Vol 100%` slider, toggled manual mute (`Mic Off`), auto-muted the drawer during their turn (`Muted (drawing)`), and left cleanly.
+
 ## Decisions made
 - **Git repository already existed**: Initial commit (`9642a0d`) was already present on `master`, so `git init` was skipped.
 - **Room code format**: 5-character uppercase codes from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (ambiguous `O`, `0`, `I`, `1`, `L` excluded).
@@ -159,8 +175,12 @@
 - **Single-DOM mobile tabs**: Used `data-mobile-tab` CSS toggling on `.game-grid` so switching between Chat and Players on mobile never loses chat scroll position or input draft text.
 - **Keyboard handling**: Paired `interactive-widget=resizes-content` in `index.html` with a `window.visualViewport` height threshold (`< 0.78 * innerHeight`) so both Android Chrome and iOS Safari keep the word bar and canvas visible above the on-screen keyboard.
 
+- **`.env` filename hardening**: Added `*.env` to `.gitignore` alongside `.env*` after noticing `terivobatein.env` was not matched by `.env*`. Server loads standard `.env` first and optionally `terivobatein.env` (`override: false`).
+- **Voice token scope**: JWTs grant `roomJoin`, `canPublish`, `canSubscribe`, and explicitly disable `canPublishData` (`false`) since all game state flows over Socket.IO.
+- **Auto-mute drawer state**: Tracks whether muting was applied automatically (`autoMutedRef`) so ending a drawing turn only unmutes players who were auto-muted, never overriding a manual mute.
+
 ## Known issues / follow-ups
-- None blocking. Real-device audio/mic check will happen with Milestone 7 and the final device matrix.
+- Automated Chromium verification uses fake audio devices; please also test with 2+ real physical devices (e.g., laptop + phone) to confirm acoustic echo cancellation and real-world mic muting.
 
 ## Next
-- **Milestone 7: Voice** — `POST /api/voice-token` with `livekit-server-sdk` (verified against room membership), `VoiceProvider` interface, `livekit-client` join/leave/mute/auto-mute-drawer/speaking-indicator/per-player-volume UI. **Requires the user's LiveKit Cloud credentials (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`) in local `.env` before testing.**
+- **Milestone 8: Deploy prep** — add `render.yaml` (free plan, build/start commands, `/healthz`, three LiveKit env vars with `sync: false`), README deploy steps, confirm clean `npm ci && npm run build && npm start`, then stop and hand off manual GitHub/Render steps to the user.

@@ -8,6 +8,7 @@ build/
 
 # Environment variables (keep example)
 .env*
+*.env
 !.env.example
 
 # Logs

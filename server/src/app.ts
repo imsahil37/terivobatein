@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { AccessToken } from 'livekit-server-sdk';
 import { Server } from 'socket.io';
 import {
   EVENTS,
@@ -15,6 +16,7 @@ import {
   type ClientToServerEvents,
   type RoomSettings,
   type ServerToClientEvents,
+  type VoiceTokenResponse,
 } from '@terivobatein/shared';
 import { SlidingWindowRateLimiter } from './RateLimiter.js';
 import type { RoomTimingConfig } from './Room.js';
@@ -23,11 +25,18 @@ import { WordService } from './WordService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+export interface VoiceServerConfig {
+  url: string;
+  apiKey: string;
+  apiSecret: string;
+}
+
 export interface ServerAppOptions {
   corsOrigin?: string | string[] | boolean;
   clientDistPath?: string;
   roomTimings?: Partial<RoomTimingConfig>;
   emptyRoomTtlMs?: number;
+  voiceConfig?: VoiceServerConfig | null;
 }
 
 export function createServerApp(options: ServerAppOptions = {}) {
@@ -135,13 +144,96 @@ export function createServerApp(options: ServerAppOptions = {}) {
     GAME_CONFIG.KICK_RATE_LIMIT_WINDOW_MS,
     GAME_CONFIG.KICK_RATE_LIMIT_MAX_ACTIONS,
   );
+  const voiceTokenRateLimiter = new SlidingWindowRateLimiter(
+    GAME_CONFIG.VOICE_TOKEN_RATE_LIMIT_WINDOW_MS,
+    GAME_CONFIG.VOICE_TOKEN_RATE_LIMIT_MAX,
+  );
+
+  function resolveVoiceConfig(): VoiceServerConfig | null {
+    if (options.voiceConfig !== undefined) return options.voiceConfig;
+    const url = process.env.LIVEKIT_URL?.trim();
+    const apiKey = process.env.LIVEKIT_API_KEY?.trim();
+    const apiSecret = process.env.LIVEKIT_API_SECRET?.trim();
+    if (!url || !apiKey || !apiSecret) return null;
+    return { url, apiKey, apiSecret };
+  }
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({
       status: 'ok',
       uptimeSec: Math.round(process.uptime()),
       rooms: roomManager.roomCount,
+      voiceConfigured: resolveVoiceConfig() !== null,
     });
+  });
+
+  app.post('/api/voice-token', async (req, res) => {
+    const body = (req.body ?? {}) as { roomCode?: unknown; sessionToken?: unknown };
+    const roomCode = normalizeRoomCode(typeof body.roomCode === 'string' ? body.roomCode : '');
+    const sessionToken = typeof body.sessionToken === 'string' ? body.sessionToken : '';
+
+    if (roomCode.length !== GAME_CONFIG.ROOM_CODE_LENGTH || sessionToken.length < 16) {
+      res.status(400).json({ error: 'Valid roomCode and sessionToken are required.' });
+      return;
+    }
+
+    const rateKey = `${req.ip ?? 'ip'}:${roomCode}`;
+    if (!voiceTokenRateLimiter.allow(rateKey)) {
+      res.status(429).json({ error: 'Too many voice token requests. Please wait a moment.' });
+      return;
+    }
+
+    const room = roomManager.getRoom(roomCode);
+    if (!room) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+
+    if (room.isTokenKicked(sessionToken)) {
+      res.status(403).json({ error: 'You were kicked from this room.' });
+      return;
+    }
+
+    const player = room.findPlayerBySessionToken(sessionToken);
+    if (!player) {
+      res.status(403).json({ error: 'Only members of this room can join voice chat.' });
+      return;
+    }
+
+    const voiceConfig = resolveVoiceConfig();
+    if (!voiceConfig) {
+      res.status(503).json({
+        error: 'Voice chat is not configured on this server yet.',
+      });
+      return;
+    }
+
+    try {
+      const livekitRoomName = `terivobatein-${room.code}`;
+      const at = new AccessToken(voiceConfig.apiKey, voiceConfig.apiSecret, {
+        identity: player.id,
+        name: player.name,
+        ttl: GAME_CONFIG.VOICE_TOKEN_TTL_SEC,
+      });
+      at.addGrant({
+        roomJoin: true,
+        room: livekitRoomName,
+        canPublish: true,
+        canSubscribe: true,
+        canPublishData: false,
+      });
+      const token = await at.toJwt();
+
+      const payload: VoiceTokenResponse = {
+        url: voiceConfig.url,
+        token,
+        roomName: livekitRoomName,
+        identity: player.id,
+      };
+      res.status(200).json(payload);
+    } catch {
+      res.status(500).json({ error: 'Could not generate a voice token.' });
+    }
   });
 
   const clientDistPath =

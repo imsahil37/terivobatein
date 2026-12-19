@@ -232,3 +232,15 @@ export interface ServerToClientEvents {
   [EVENTS.DRAW_CLEAR]: (command: ClearCommand) => void;
   [EVENTS.DRAW_SYNC]: (payload: DrawSyncPayload) => void;
 }
+
+export interface VoiceTokenRequest {
+  roomCode: string;
+  sessionToken: string;
+}
+
+export interface VoiceTokenResponse {
+  url: string;
+  token: string;
+  roomName: string;
+  identity: string;
+}

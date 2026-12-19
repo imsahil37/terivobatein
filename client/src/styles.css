@@ -1654,3 +1654,101 @@ select:disabled,
     gap: 14px;
   }
 }
+
+/* ===== Voice Chat UI (Milestone 7) ===== */
+.player-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.player-row-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.player-row.is-empty {
+  flex-direction: row;
+  align-items: center;
+}
+
+.avatar-ring {
+  display: inline-flex;
+  border-radius: 50%;
+  padding: 2px;
+  border: 2.5px solid transparent;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  flex-shrink: 0;
+}
+
+.avatar-ring.is-speaking {
+  border-color: #2b8a3e;
+  box-shadow: 0 0 0 3px rgba(64, 192, 87, 0.35);
+}
+
+.voice-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-active-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-voice-muted {
+  background: #fff5f5;
+  color: #c92a2a;
+  border: 1px solid #ffa8a8;
+}
+
+.btn-voice-muted:hover:not(:disabled) {
+  background: #ffe3e3;
+}
+
+.voice-error-text {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #c92a2a;
+}
+
+.players-voice-bar {
+  margin-bottom: 10px;
+}
+
+.players-voice-bar .voice-join-btn {
+  width: 100%;
+}
+
+.voice-mini-tag {
+  color: #2b8a3e;
+  font-weight: 700;
+}
+
+.voice-mini-tag.is-muted {
+  color: var(--text-muted);
+}
+
+.volume-slider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 2px 4px 0;
+}
+
+.volume-slider-row input[type='range'] {
+  flex: 1;
+  max-width: 140px;
+  accent-color: var(--secondary);
+}

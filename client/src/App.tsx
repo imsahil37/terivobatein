@@ -24,6 +24,12 @@ import { LobbyView } from './components/LobbyView';
 import { MuteButton } from './components/MuteButton';
 import { createGameSocket, type GameSocket } from './socket';
 import { soundEngine } from './sound';
+import { LiveKitVoiceProvider } from './voice/LiveKitVoiceProvider';
+import type {
+  VoiceConnectionState,
+  VoiceParticipantState,
+  VoiceProvider,
+} from './voice/VoiceProvider';
 import {
   clearActiveRoomCode,
   getOrCreateSessionToken,
@@ -70,6 +76,19 @@ export function App() {
     soundEngine.setMuted(initial);
     return initial;
   });
+
+  // Voice chat state (via swappable VoiceProvider)
+  const voiceRef = useRef<VoiceProvider | null>(null);
+  if (!voiceRef.current) {
+    voiceRef.current = new LiveKitVoiceProvider();
+  }
+  const autoMutedRef = useRef(false);
+  const [voiceState, setVoiceState] = useState<VoiceConnectionState>('idle');
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [voiceAutoMuted, setVoiceAutoMuted] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [speakingIds, setSpeakingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [voiceParticipants, setVoiceParticipants] = useState<VoiceParticipantState[]>([]);
   const [name, setName] = useState(loadDisplayName);
   const [avatar, setAvatar] = useState<AvatarConfig>(loadAvatar);
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
@@ -87,6 +106,50 @@ export function App() {
   useEffect(() => {
     roomCodeRef.current = room?.code ?? null;
   }, [room?.code]);
+
+  useEffect(() => {
+    const voice = voiceRef.current!;
+    const unsubState = voice.onStateChanged((next) => setVoiceState(next));
+    const unsubSpeak = voice.onSpeakingChanged((ids) => setSpeakingIds(new Set(ids)));
+    const unsubParts = voice.onParticipantsChanged((list) => setVoiceParticipants(list));
+    const unsubErr = voice.onError((msg) => setVoiceError(msg));
+    return () => {
+      unsubState();
+      unsubSpeak();
+      unsubParts();
+      unsubErr();
+      void voice.leave();
+    };
+  }, []);
+
+  // Room setting: auto-mute the drawer during their own turn
+  useEffect(() => {
+    const voice = voiceRef.current!;
+    if (voiceState !== 'connected' || !room || !playerId) {
+      if (autoMutedRef.current) {
+        autoMutedRef.current = false;
+        setVoiceAutoMuted(false);
+      }
+      return;
+    }
+
+    const shouldAutoMute =
+      room.settings.autoMuteDrawer &&
+      room.phase === 'DRAWING' &&
+      room.turnDrawerId === playerId;
+
+    if (shouldAutoMute && !voice.isMuted()) {
+      autoMutedRef.current = true;
+      setVoiceAutoMuted(true);
+      setVoiceMuted(true);
+      void voice.setMuted(true);
+    } else if (!shouldAutoMute && autoMutedRef.current) {
+      autoMutedRef.current = false;
+      setVoiceAutoMuted(false);
+      setVoiceMuted(false);
+      void voice.setMuted(false);
+    }
+  }, [voiceState, room?.settings.autoMuteDrawer, room?.phase, room?.turnDrawerId, playerId]);
 
   useEffect(() => {
     const unlock = () => soundEngine.unlock();
@@ -211,6 +274,7 @@ export function App() {
       setError(payload.message);
     };
     const handleKicked = (payload: { reason: string }) => {
+      void voiceRef.current?.leave();
       clearActiveRoomCode();
       setRoom(null);
       setPlayerId(null);
@@ -450,6 +514,7 @@ export function App() {
   }, []);
 
   function handleLeaveRoom() {
+    void voiceRef.current?.leave();
     const socket = socketRef.current;
     socket?.emit(EVENTS.ROOM_LEAVE);
     clearActiveRoomCode();
@@ -486,6 +551,33 @@ export function App() {
         setError(res.error);
       }
     });
+  }, []);
+
+  const handleJoinVoice = useCallback(() => {
+    if (!room) return;
+    setVoiceError(null);
+    void voiceRef.current?.join(room.code, getOrCreateSessionToken());
+  }, [room]);
+
+  const handleLeaveVoice = useCallback(() => {
+    autoMutedRef.current = false;
+    setVoiceAutoMuted(false);
+    setVoiceMuted(false);
+    void voiceRef.current?.leave();
+  }, []);
+
+  const handleToggleVoiceMute = useCallback(() => {
+    const voice = voiceRef.current;
+    if (!voice) return;
+    const nextMuted = !voice.isMuted();
+    autoMutedRef.current = false;
+    setVoiceAutoMuted(false);
+    setVoiceMuted(nextMuted);
+    void voice.setMuted(nextMuted);
+  }, []);
+
+  const handleSetParticipantVolume = useCallback((identity: string, volume: number) => {
+    voiceRef.current?.setParticipantVolume(identity, volume);
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -532,6 +624,16 @@ export function App() {
             onVoteKick={handleVoteKick}
             onHostKick={handleHostKick}
             onToggleMute={handleToggleMute}
+            voiceState={voiceState}
+            voiceMuted={voiceMuted}
+            voiceAutoMuted={voiceAutoMuted}
+            voiceError={voiceError}
+            speakingIds={speakingIds}
+            voiceParticipants={voiceParticipants}
+            onJoinVoice={handleJoinVoice}
+            onLeaveVoice={handleLeaveVoice}
+            onToggleVoiceMute={handleToggleVoiceMute}
+            onSetParticipantVolume={handleSetParticipantVolume}
             onLeaveRoom={handleLeaveRoom}
           />
         </>
@@ -558,6 +660,16 @@ export function App() {
           onVoteKick={handleVoteKick}
           onHostKick={handleHostKick}
           onToggleMute={handleToggleMute}
+          voiceState={voiceState}
+          voiceMuted={voiceMuted}
+          voiceAutoMuted={voiceAutoMuted}
+          voiceError={voiceError}
+          speakingIds={speakingIds}
+          voiceParticipants={voiceParticipants}
+          onJoinVoice={handleJoinVoice}
+          onLeaveVoice={handleLeaveVoice}
+          onToggleVoiceMute={handleToggleVoiceMute}
+          onSetParticipantVolume={handleSetParticipantVolume}
           onLeaveRoom={handleLeaveRoom}
         />
       </>
