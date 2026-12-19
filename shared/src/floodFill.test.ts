@@ -145,4 +145,27 @@ describe('floodFill & fill validation', () => {
     expect(getPixel(buf, GAME_CONFIG.CANVAS_WIDTH, 0, 0)).toEqual([77, 171, 247, 255]);
     expect(getPixel(buf, GAME_CONFIG.CANVAS_WIDTH, 799, 599)).toEqual([77, 171, 247, 255]);
   });
+
+  it('removes anti-aliased white halos along borders without leaking past #1F2329 stroke', () => {
+    const w = 10;
+    const h = 5;
+    const buf = createBuffer(w, h, 255, 255, 255);
+    // Vertical wall at x=5 (#1F2329) with AA fringe pixel at x=4 (gray 180)
+    for (let y = 0; y < h; y += 1) {
+      setPixel(buf, w, 4, y, 180, 180, 180);
+      setPixel(buf, w, 5, y, 31, 35, 41);
+    }
+
+    const changed = scanlineFloodFill(buf, w, h, 1, 2, '#4DABF7', 32);
+    expect(changed).toBe(true);
+    // Interior is exact fill blue
+    expect(getPixel(buf, w, 1, 2)).toEqual([77, 171, 247, 255]);
+    // AA fringe at x=4 is tinted blue (no bright gray/white halo left)
+    const fringe = getPixel(buf, w, 4, 2);
+    expect(fringe[2]!).toBeGreaterThan(fringe[0]! + 60);
+    // Solid #1F2329 border is untouched
+    expect(getPixel(buf, w, 5, 2)).toEqual([31, 35, 41, 255]);
+    // Outside right of wall is pure white (zero leak)
+    expect(getPixel(buf, w, 7, 2)).toEqual([255, 255, 255, 255]);
+  });
 });

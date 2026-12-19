@@ -135,5 +135,86 @@ export function scanlineFloodFill(
     }
   }
 
+  // When tolerance > 0, eliminate anti-aliased white/seed halos right along stroke borders
+  // without ever propagating past the stroke (1-2px non-recursive edge decontamination pass).
+  if (modified && tol > 0) {
+    const isNearWhiteSeed = sr >= 240 && sg >= 240 && sb >= 240 && sa === 255;
+
+    // Collect pixels directly touching the filled region (1st ring + 2nd ring for AA strokes)
+    const fringe = new Uint8Array(width * height);
+    let currentLayer = visited;
+
+    for (let ring = 0; ring < 2; ring += 1) {
+      const nextLayer = new Uint8Array(width * height);
+      let anyInRing = false;
+
+      for (let y = 0; y < height; y += 1) {
+        const row = y * width;
+        for (let x = 0; x < width; x += 1) {
+          const pIdx = row + x;
+          if (visited[pIdx] || fringe[pIdx]) continue;
+
+          const touches =
+            (x > 0 && currentLayer[pIdx - 1] === 1) ||
+            (x < width - 1 && currentLayer[pIdx + 1] === 1) ||
+            (y > 0 && currentLayer[pIdx - width] === 1) ||
+            (y < height - 1 && currentLayer[pIdx + width] === 1);
+          if (!touches) continue;
+
+          const offset = pIdx * 4;
+          const pr = data[offset] ?? 0;
+          const pg = data[offset + 1] ?? 0;
+          const pb = data[offset + 2] ?? 0;
+          const pa = data[offset + 3] ?? 0;
+          if (pa === 0) continue;
+
+          if (isNearWhiteSeed) {
+            // Exact linear white un-blending: preserves pure dark strokes (including default #1F2329)
+            // while cleanly replacing the white component of anti-aliased fringe pixels with fill.
+            const minCh = Math.min(pr, pg, pb);
+            const maxCh = Math.max(pr, pg, pb);
+            if (minCh <= 8 || (minCh <= 44 && maxCh <= 52)) continue;
+
+            // Only expand to a 2nd ring when the pixel is strongly white-blended (AA fade)
+            const weight = minCh / 255;
+            const nr = Math.min(255, Math.max(0, Math.round(pr - weight * sr + weight * fill.r)));
+            const ng = Math.min(255, Math.max(0, Math.round(pg - weight * sg + weight * fill.g)));
+            const nb = Math.min(255, Math.max(0, Math.round(pb - weight * sb + weight * fill.b)));
+            data[offset] = nr;
+            data[offset + 1] = ng;
+            data[offset + 2] = nb;
+            fringe[pIdx] = 1;
+            if (ring === 0 && minCh >= 120) {
+              nextLayer[pIdx] = 1;
+              anyInRing = true;
+            }
+          } else {
+            // For non-white seeds, softly blend immediate border pixels within 2.5x tolerance
+            const maxDist = Math.max(
+              Math.abs(pr - sr),
+              Math.abs(pg - sg),
+              Math.abs(pb - sb),
+            );
+            const edgeTol = tol * 2.5;
+            if (maxDist <= edgeTol) {
+              const weight = 1 - maxDist / (edgeTol + 1);
+              data[offset] = Math.round(pr + (fill.r - pr) * weight);
+              data[offset + 1] = Math.round(pg + (fill.g - pg) * weight);
+              data[offset + 2] = Math.round(pb + (fill.b - pb) * weight);
+              fringe[pIdx] = 1;
+              if (ring === 0 && maxDist <= tol * 1.5) {
+                nextLayer[pIdx] = 1;
+                anyInRing = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (!anyInRing) break;
+      currentLayer = nextLayer;
+    }
+  }
+
   return modified;
 }

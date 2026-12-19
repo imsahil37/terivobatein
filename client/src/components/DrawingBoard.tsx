@@ -43,6 +43,50 @@ interface DrawingBoardProps {
 
 type Tool = 'brush' | 'eraser' | 'fill';
 
+function ToolIcon({ name }: { name: 'brush' | 'eraser' | 'fill' | 'undo' | 'clear' }) {
+  switch (name) {
+    case 'brush':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M18 3a2.8 2.8 0 0 1 4 4L10 19l-5 1 1-5L18 3z" />
+          <path d="M14 7l3 3" />
+        </svg>
+      );
+    case 'eraser':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M20 20H8l-4-4a2.4 2.4 0 0 1 0-3.4l8.6-8.6a2.4 2.4 0 0 1 3.4 0l4.6 4.6a2.4 2.4 0 0 1 0 3.4L13 19.6" />
+          <path d="M8.5 8.5l7 7" />
+        </svg>
+      );
+    case 'fill':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M19 11l-8-8-8.5 8.5a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11z" />
+          <path d="M5 12h13" />
+          <path d="M20 15c1.6 2 2 3.2 2 4a2 2 0 1 1-4 0c0-.8.4-2 2-4z" />
+        </svg>
+      );
+    case 'undo':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9 14L4 9l5-5" />
+          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+        </svg>
+      );
+    case 'clear':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 6h18" />
+          <path d="M8 6V4h8v2" />
+          <path d="M19 6l-1 14H6L5 6" />
+          <path d="M10 11v6" />
+          <path d="M14 11v6" />
+        </svg>
+      );
+  }
+}
+
 function makeStrokeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -77,6 +121,7 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
 
     // Active local drag state
     const activePointerIdRef = useRef<number | null>(null);
+    const activePointerTypeRef = useRef<string>('mouse');
     const activeStrokeIdRef = useRef<string | null>(null);
     const activeStrokePointsRef = useRef<DrawPoint[]>([]);
     const pendingPointsRef = useRef<DrawPoint[]>([]);
@@ -207,12 +252,26 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
       }
     }, []);
 
-    const finishActiveStroke = useCallback(() => {
+    const finishActiveStroke = useCallback((finalPoint?: DrawPoint) => {
       if (!activeStrokeIdRef.current) return;
       stopFlushTimer();
       const baseCtx = ensureBaseCanvas();
       const meta = activeMetaRef.current;
       const points = activeStrokePointsRef.current;
+
+      // Let the stabilizer gently catch up to the final pointer position so closed loops close cleanly
+      if (finalPoint && points.length > 0) {
+        const last = points[points.length - 1]!;
+        const dist = Math.hypot(finalPoint.x - last.x, finalPoint.y - last.y);
+        if (dist >= 2 && points.length < GAME_CONFIG.MAX_POINTS_PER_STROKE) {
+          points.push(finalPoint);
+          pendingPointsRef.current.push(finalPoint);
+          const currentCmd = commandsRef.current[commandsRef.current.length - 1];
+          if (currentCmd && currentCmd.type === 'stroke' && currentCmd.id === activeStrokeIdRef.current) {
+            currentCmd.points.push(finalPoint);
+          }
+        }
+      }
 
       flushPendingPoints(true);
 
@@ -381,6 +440,7 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
       const activeColor = isEraser ? '#FFFFFF' : color;
 
       activePointerIdRef.current = e.pointerId;
+      activePointerTypeRef.current = e.pointerType || 'mouse';
       activeStrokeIdRef.current = strokeId;
       activeMetaRef.current = { color: activeColor, size: brushSize, isEraser };
       activeStrokePointsRef.current = [point];
@@ -415,11 +475,35 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
       if (!canvas) return;
       e.preventDefault();
 
-      const point = toLogicalPoint(canvas, e.clientX, e.clientY);
+      const raw = toLogicalPoint(canvas, e.clientX, e.clientY);
       const pts = activeStrokePointsRef.current;
       const last = pts[pts.length - 1];
-      if (last && last.x === point.x && last.y === point.y) return;
+      if (!last) return;
       if (pts.length >= GAME_CONFIG.MAX_POINTS_PER_STROKE) return;
+
+      // Apply gentle exponential smoothing (stronger on touch for a Samsung-Notes-like feel)
+      const isTouch = activePointerTypeRef.current === 'touch';
+      const minDist = isTouch
+        ? GAME_CONFIG.TOUCH_MIN_POINT_DIST
+        : GAME_CONFIG.MOUSE_MIN_POINT_DIST;
+      const alpha = isTouch
+        ? GAME_CONFIG.TOUCH_STABILIZER_ALPHA
+        : GAME_CONFIG.MOUSE_STABILIZER_ALPHA;
+
+      const dist = Math.hypot(raw.x - last.x, raw.y - last.y);
+      if (dist < minDist) return;
+
+      const point: DrawPoint = {
+        x: Math.min(
+          GAME_CONFIG.CANVAS_WIDTH,
+          Math.max(0, Math.round((last.x + (raw.x - last.x) * alpha) * 10) / 10),
+        ),
+        y: Math.min(
+          GAME_CONFIG.CANVAS_HEIGHT,
+          Math.max(0, Math.round((last.y + (raw.y - last.y) * alpha) * 10) / 10),
+        ),
+      };
+      if (point.x === last.x && point.y === last.y) return;
 
       pts.push(point);
       pendingPointsRef.current.push(point);
@@ -447,7 +531,9 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
       } catch {
         // ignore
       }
-      finishActiveStroke();
+      const canvas = canvasRef.current;
+      const finalPoint = canvas ? toLogicalPoint(canvas, e.clientX, e.clientY) : undefined;
+      finishActiveStroke(finalPoint);
     }
 
     return (
@@ -516,45 +602,50 @@ export const DrawingBoard = forwardRef<DrawingBoardHandle, DrawingBoardProps>(
               <div className="tool-buttons">
                 <button
                   type="button"
-                  className={`btn btn-sm ${tool === 'brush' ? 'btn-secondary' : 'btn-subtle'}`}
+                  className={`btn btn-sm tool-btn ${tool === 'brush' ? 'btn-secondary' : 'btn-subtle'}`}
                   data-testid="tool-brush"
                   onClick={() => setTool('brush')}
                 >
-                  Brush
+                  <ToolIcon name="brush" />
+                  <span>Brush</span>
                 </button>
                 <button
                   type="button"
-                  className={`btn btn-sm ${tool === 'eraser' ? 'btn-secondary' : 'btn-subtle'}`}
+                  className={`btn btn-sm tool-btn ${tool === 'eraser' ? 'btn-secondary' : 'btn-subtle'}`}
                   data-testid="tool-eraser"
                   onClick={() => setTool('eraser')}
                 >
-                  Eraser
+                  <ToolIcon name="eraser" />
+                  <span>Eraser</span>
                 </button>
                 <button
                   type="button"
-                  className={`btn btn-sm ${tool === 'fill' ? 'btn-secondary' : 'btn-subtle'}`}
+                  className={`btn btn-sm tool-btn ${tool === 'fill' ? 'btn-secondary' : 'btn-subtle'}`}
                   data-testid="tool-fill"
                   onClick={() => setTool('fill')}
                 >
-                  Fill
+                  <ToolIcon name="fill" />
+                  <span>Fill</span>
                 </button>
                 <button
                   type="button"
-                  className="btn btn-subtle btn-sm"
+                  className="btn btn-subtle btn-sm tool-btn"
                   disabled={commandCount === 0}
                   data-testid="tool-undo"
                   onClick={handleUndo}
                 >
-                  Undo
+                  <ToolIcon name="undo" />
+                  <span>Undo</span>
                 </button>
                 <button
                   type="button"
-                  className="btn btn-subtle btn-sm"
+                  className="btn btn-subtle btn-sm tool-btn"
                   disabled={commandCount === 0}
                   data-testid="tool-clear"
                   onClick={handleClear}
                 >
-                  Clear
+                  <ToolIcon name="clear" />
+                  <span>Clear</span>
                 </button>
               </div>
             </div>
