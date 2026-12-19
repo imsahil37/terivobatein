@@ -1,22 +1,25 @@
 import { useState, type FormEvent } from 'react';
 import {
-  AVATAR_OPTIONS,
   GAME_CONFIG,
   normalizeRoomCode,
-  randomAvatar,
   type AvatarConfig,
 } from '@terivobatein/shared';
-import { AvatarSvg } from './AvatarSvg';
+import { AvatarBuilder } from './AvatarBuilder';
+import { MuteButton } from './MuteButton';
 
 interface HomeViewProps {
   name: string;
   avatar: AvatarConfig;
   initialJoinCode: string;
   connected: boolean;
+  wakingUp: boolean;
+  reconnectAttempt: number;
+  muted: boolean;
   busy: boolean;
   error: string | null;
   onNameChange: (name: string) => void;
   onAvatarChange: (avatar: AvatarConfig) => void;
+  onToggleMute: () => void;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
 }
@@ -26,20 +29,18 @@ export function HomeView({
   avatar,
   initialJoinCode,
   connected,
+  wakingUp,
+  reconnectAttempt,
+  muted,
   busy,
   error,
   onNameChange,
   onAvatarChange,
+  onToggleMute,
   onCreateRoom,
   onJoinRoom,
 }: HomeViewProps) {
   const [joinCode, setJoinCode] = useState(initialJoinCode);
-
-  function cycleOption<T>(items: readonly T[], current: T, delta: number): T {
-    const idx = items.indexOf(current);
-    const next = (idx + delta + items.length) % items.length;
-    return items[next] as T;
-  }
 
   function handleJoinSubmit(e: FormEvent) {
     e.preventDefault();
@@ -57,9 +58,24 @@ export function HomeView({
         <div className="connection-pill-row">
           <span className={`connection-pill ${connected ? 'is-online' : 'is-connecting'}`}>
             <span className="status-dot" />
-            {connected ? 'Connected' : 'Connecting to server...'}
+            {connected
+              ? 'Connected'
+              : wakingUp
+                ? `Waking up the server${reconnectAttempt > 0 ? ` (try ${reconnectAttempt})` : '...'}`
+                : 'Connecting to server...'}
           </span>
+          <MuteButton muted={muted} onToggle={onToggleMute} />
         </div>
+
+        {!connected && wakingUp && (
+          <div className="waking-banner" role="status" data-testid="waking-banner">
+            <span className="spinner-ring" aria-hidden="true" />
+            <div>
+              <strong>Waking up the server...</strong>
+              <p>Free hosting sleeps when idle — hang tight, retrying automatically.</p>
+            </div>
+          </div>
+        )}
 
         <label className="field">
           <span className="field-label">Your Name</span>
@@ -74,70 +90,7 @@ export function HomeView({
           />
         </label>
 
-        <div className="avatar-picker">
-          <div className="avatar-preview-wrap">
-            <AvatarSvg avatar={avatar} size={88} />
-            <button
-              type="button"
-              className="btn btn-subtle btn-sm"
-              onClick={() => onAvatarChange(randomAvatar())}
-            >
-              Random
-            </button>
-          </div>
-          <div className="avatar-controls">
-            <div className="color-swatches" role="group" aria-label="Avatar color">
-              {AVATAR_OPTIONS.colors.map((color) => (
-                <button
-                  key={color}
-                  type="button"
-                  className={`swatch ${avatar.color === color ? 'is-active' : ''}`}
-                  style={{ backgroundColor: color }}
-                  aria-label={`Select color ${color}`}
-                  onClick={() => onAvatarChange({ ...avatar, color })}
-                />
-              ))}
-            </div>
-            <div className="part-row">
-              <button
-                type="button"
-                className="btn btn-subtle btn-xs"
-                onClick={() =>
-                  onAvatarChange({
-                    ...avatar,
-                    eyes: cycleOption(AVATAR_OPTIONS.eyes, avatar.eyes, 1),
-                  })
-                }
-              >
-                Eyes: {avatar.eyes}
-              </button>
-              <button
-                type="button"
-                className="btn btn-subtle btn-xs"
-                onClick={() =>
-                  onAvatarChange({
-                    ...avatar,
-                    mouth: cycleOption(AVATAR_OPTIONS.mouths, avatar.mouth, 1),
-                  })
-                }
-              >
-                Mouth: {avatar.mouth}
-              </button>
-              <button
-                type="button"
-                className="btn btn-subtle btn-xs"
-                onClick={() =>
-                  onAvatarChange({
-                    ...avatar,
-                    accessory: cycleOption(AVATAR_OPTIONS.accessories, avatar.accessory, 1),
-                  })
-                }
-              >
-                Gear: {avatar.accessory}
-              </button>
-            </div>
-          </div>
-        </div>
+        <AvatarBuilder avatar={avatar} onChange={onAvatarChange} />
 
         {error && <div className="error-banner" role="alert">{error}</div>}
 

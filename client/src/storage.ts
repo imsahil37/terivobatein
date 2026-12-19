@@ -90,3 +90,21 @@ export function clearActiveRoomCode(): void {
     // ignore storage errors
   }
 }
+
+const MUTE_KEY = 'terivobatein:muted';
+
+export function loadMuted(): boolean {
+  try {
+    return localStorage.getItem(MUTE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveMuted(muted: boolean): void {
+  try {
+    localStorage.setItem(MUTE_KEY, muted ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}

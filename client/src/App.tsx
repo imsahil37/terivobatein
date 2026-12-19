@@ -21,16 +21,20 @@ import type { DrawingBoardHandle } from './components/DrawingBoard';
 import { GameView } from './components/GameView';
 import { HomeView } from './components/HomeView';
 import { LobbyView } from './components/LobbyView';
+import { MuteButton } from './components/MuteButton';
 import { createGameSocket, type GameSocket } from './socket';
+import { soundEngine } from './sound';
 import {
   clearActiveRoomCode,
   getOrCreateSessionToken,
   loadActiveRoomCode,
   loadAvatar,
   loadDisplayName,
+  loadMuted,
   saveActiveRoomCode,
   saveAvatar,
   saveDisplayName,
+  saveMuted,
   saveSessionToken,
 } from './storage';
 
@@ -56,8 +60,16 @@ export function App() {
   const socketRef = useRef<GameSocket | null>(null);
   const drawingBoardRef = useRef<DrawingBoardHandle | null>(null);
   const roomCodeRef = useRef<string | null>(null);
+  const prevRoomMetaRef = useRef<{ code: string; phase: string; playerCount: number } | null>(null);
 
   const [connected, setConnected] = useState(false);
+  const [wakingUp, setWakingUp] = useState(false);
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [muted, setMuted] = useState<boolean>(() => {
+    const initial = loadMuted();
+    soundEngine.setMuted(initial);
+    return initial;
+  });
   const [name, setName] = useState(loadDisplayName);
   const [avatar, setAvatar] = useState<AvatarConfig>(loadAvatar);
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
@@ -77,11 +89,35 @@ export function App() {
   }, [room?.code]);
 
   useEffect(() => {
+    const unlock = () => soundEngine.unlock();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  useEffect(() => {
     const socket = createGameSocket();
     socketRef.current = socket;
 
+    let wakingTimer: number | null = window.setTimeout(() => {
+      if (!socket.connected) setWakingUp(true);
+    }, 1500);
+
+    const clearWakingTimer = () => {
+      if (wakingTimer !== null) {
+        window.clearTimeout(wakingTimer);
+        wakingTimer = null;
+      }
+    };
+
     const handleConnect = () => {
+      clearWakingTimer();
       setConnected(true);
+      setWakingUp(false);
+      setReconnectAttempt(0);
 
       // Auto-rejoin active room after a page refresh or brief socket drop
       const savedRoom = roomCodeRef.current ?? loadActiveRoomCode();
@@ -123,8 +159,42 @@ export function App() {
       }
     };
 
-    const handleDisconnect = () => setConnected(false);
+    const handleDisconnect = () => {
+      setConnected(false);
+      clearWakingTimer();
+      wakingTimer = window.setTimeout(() => setWakingUp(true), 1200);
+    };
+    const handleConnectError = () => {
+      clearWakingTimer();
+      setWakingUp(true);
+      setReconnectAttempt((prev) => prev + 1);
+    };
+    const handleReconnectAttempt = (attempt: number) => {
+      setWakingUp(true);
+      setReconnectAttempt(attempt);
+    };
     const handleRoomState = (snapshot: RoomSnapshot) => {
+      const prev = prevRoomMetaRef.current;
+      if (prev && prev.code === snapshot.code) {
+        if (snapshot.players.length > prev.playerCount) {
+          soundEngine.play('join');
+        } else if (snapshot.players.length < prev.playerCount) {
+          soundEngine.play('leave');
+        }
+        if (snapshot.phase !== prev.phase) {
+          if (snapshot.phase === 'CHOOSING_WORD' || (snapshot.phase === 'DRAWING' && prev.phase !== 'CHOOSING_WORD')) {
+            soundEngine.play('turnStart');
+          } else if (snapshot.phase === 'GAME_END') {
+            soundEngine.play('gameOver');
+          }
+        }
+      }
+      prevRoomMetaRef.current = {
+        code: snapshot.code,
+        phase: snapshot.phase,
+        playerCount: snapshot.players.length,
+      };
+
       setRoom(snapshot);
       if (snapshot.phase !== 'CHOOSING_WORD') {
         setWordChoices(null);
@@ -157,6 +227,9 @@ export function App() {
       setSecretWord(payload.word);
     };
     const handleChatMessage = (message: ChatMessage) => {
+      if (message.kind === 'correct') {
+        soundEngine.play('correct');
+      }
       setMessages((prev) => {
         const next = [...prev, message];
         return next.length > MAX_CHAT_HISTORY ? next.slice(-MAX_CHAT_HISTORY) : next;
@@ -178,6 +251,8 @@ export function App() {
 
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
+    socket.on('connect_error', handleConnectError);
+    socket.io.on('reconnect_attempt', handleReconnectAttempt);
     socket.on(EVENTS.ROOM_STATE, handleRoomState);
     socket.on(EVENTS.ROOM_NOTICE, handleNotice);
     socket.on(EVENTS.ROOM_ERROR, handleError);
@@ -193,8 +268,11 @@ export function App() {
     setConnected(socket.connected);
 
     return () => {
+      clearWakingTimer();
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
+      socket.off('connect_error', handleConnectError);
+      socket.io.off('reconnect_attempt', handleReconnectAttempt);
       socket.off(EVENTS.ROOM_STATE, handleRoomState);
       socket.off(EVENTS.ROOM_NOTICE, handleNotice);
       socket.off(EVENTS.ROOM_ERROR, handleError);
@@ -410,50 +488,79 @@ export function App() {
     });
   }, []);
 
+  const handleToggleMute = useCallback(() => {
+    soundEngine.unlock();
+    setMuted((prev) => {
+      const next = !prev;
+      soundEngine.setMuted(next);
+      saveMuted(next);
+      return next;
+    });
+  }, []);
+
   if (room && playerId) {
+    const wakingBar = !connected && (
+      <div className="reconnecting-bar" role="status" data-testid="reconnecting-bar">
+        <span className="spinner-ring is-sm" aria-hidden="true" />
+        {wakingUp
+          ? `Waking up the server${reconnectAttempt > 0 ? ` (attempt ${reconnectAttempt})` : '...'} — reconnecting automatically`
+          : 'Reconnecting to server...'}
+      </div>
+    );
+
     if (room.phase !== 'LOBBY') {
       return (
-        <GameView
-          room={room}
-          playerId={playerId}
-          messages={messages}
-          secretWord={secretWord}
-          wordChoices={wordChoices}
-          error={error}
-          drawingBoardRef={drawingBoardRef}
-          initialDrawingCommands={initialDrawingCommands}
-          onStrokeChunk={handleStrokeChunk}
-          onDrawFill={handleDrawFill}
-          onDrawClear={handleDrawClear}
-          onDrawUndo={handleDrawUndo}
-          onChooseWord={handleChooseWord}
-          onReturnLobby={handleReturnLobby}
-          onSendChat={handleSendChat}
-          onVoteKick={handleVoteKick}
-          onHostKick={handleHostKick}
-          onLeaveRoom={handleLeaveRoom}
-        />
+        <>
+          {wakingBar}
+          <GameView
+            room={room}
+            playerId={playerId}
+            messages={messages}
+            secretWord={secretWord}
+            wordChoices={wordChoices}
+            muted={muted}
+            error={error}
+            drawingBoardRef={drawingBoardRef}
+            initialDrawingCommands={initialDrawingCommands}
+            onStrokeChunk={handleStrokeChunk}
+            onDrawFill={handleDrawFill}
+            onDrawClear={handleDrawClear}
+            onDrawUndo={handleDrawUndo}
+            onChooseWord={handleChooseWord}
+            onReturnLobby={handleReturnLobby}
+            onSendChat={handleSendChat}
+            onVoteKick={handleVoteKick}
+            onHostKick={handleHostKick}
+            onToggleMute={handleToggleMute}
+            onLeaveRoom={handleLeaveRoom}
+          />
+        </>
       );
     }
 
     return (
-      <LobbyView
-        room={room}
-        playerId={playerId}
-        notice={notice}
-        error={error}
-        drawingBoardRef={drawingBoardRef}
-        initialDrawingCommands={initialDrawingCommands}
-        onStrokeChunk={handleStrokeChunk}
-        onFill={handleDrawFill}
-        onDrawClear={handleDrawClear}
-        onDrawUndo={handleDrawUndo}
-        onUpdateSettings={handleUpdateSettings}
-        onStartGame={handleStartGame}
-        onVoteKick={handleVoteKick}
-        onHostKick={handleHostKick}
-        onLeaveRoom={handleLeaveRoom}
-      />
+      <>
+        {wakingBar}
+        <LobbyView
+          room={room}
+          playerId={playerId}
+          notice={notice}
+          muted={muted}
+          error={error}
+          drawingBoardRef={drawingBoardRef}
+          initialDrawingCommands={initialDrawingCommands}
+          onStrokeChunk={handleStrokeChunk}
+          onFill={handleDrawFill}
+          onDrawClear={handleDrawClear}
+          onDrawUndo={handleDrawUndo}
+          onUpdateSettings={handleUpdateSettings}
+          onStartGame={handleStartGame}
+          onVoteKick={handleVoteKick}
+          onHostKick={handleHostKick}
+          onToggleMute={handleToggleMute}
+          onLeaveRoom={handleLeaveRoom}
+        />
+      </>
     );
   }
 
@@ -463,10 +570,14 @@ export function App() {
       avatar={avatar}
       initialJoinCode={initialJoinCode}
       connected={connected}
+      wakingUp={wakingUp}
+      reconnectAttempt={reconnectAttempt}
+      muted={muted}
       busy={busy}
       error={error}
       onNameChange={handleNameChange}
       onAvatarChange={handleAvatarChange}
+      onToggleMute={handleToggleMute}
       onCreateRoom={handleCreateRoom}
       onJoinRoom={handleJoinRoom}
     />

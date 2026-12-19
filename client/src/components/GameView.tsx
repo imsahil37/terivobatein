@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
   GAME_CONFIG,
   type ChatMessage,
@@ -8,9 +8,11 @@ import {
   type StrokeChunkPayload,
   type WordChoicesPayload,
 } from '@terivobatein/shared';
+import { soundEngine } from '../sound';
 import { AvatarSvg, CrownIcon, PencilIcon } from './AvatarSvg';
 import { ChatPanel } from './ChatPanel';
 import { DrawingBoard, type DrawingBoardHandle } from './DrawingBoard';
+import { MuteButton } from './MuteButton';
 
 interface GameViewProps {
   room: RoomSnapshot;
@@ -18,6 +20,7 @@ interface GameViewProps {
   messages: ChatMessage[];
   secretWord: string | null;
   wordChoices: WordChoicesPayload | null;
+  muted: boolean;
   error: string | null;
   drawingBoardRef: RefObject<DrawingBoardHandle | null>;
   initialDrawingCommands: DrawingCommand[];
@@ -30,6 +33,7 @@ interface GameViewProps {
   onSendChat: (text: string) => void;
   onVoteKick: (targetId: string) => void;
   onHostKick: (targetId: string) => void;
+  onToggleMute: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -61,6 +65,7 @@ export function GameView({
   messages,
   secretWord,
   wordChoices,
+  muted,
   error,
   drawingBoardRef,
   initialDrawingCommands,
@@ -73,6 +78,7 @@ export function GameView({
   onSendChat,
   onVoteKick,
   onHostKick,
+  onToggleMute,
   onLeaveRoom,
 }: GameViewProps) {
   const me = room.players.find((p) => p.id === playerId);
@@ -83,6 +89,52 @@ export function GameView({
   const secondsLeft = useSecondsRemaining(room.phaseEndsAt);
   const isUrgent =
     room.phase === 'DRAWING' && secondsLeft <= GAME_CONFIG.COUNTDOWN_TICK_START_SEC;
+
+  // Countdown tick sound in the final 10 s of drawing
+  const lastTickSecRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      room.phase === 'DRAWING' &&
+      secondsLeft > 0 &&
+      secondsLeft <= GAME_CONFIG.COUNTDOWN_TICK_START_SEC
+    ) {
+      if (lastTickSecRef.current !== secondsLeft) {
+        lastTickSecRef.current = secondsLeft;
+        soundEngine.play('tick');
+      }
+    } else {
+      lastTickSecRef.current = null;
+    }
+  }, [room.phase, secondsLeft]);
+
+  // Mobile tabbed panel & unread indicator
+  const [mobileTab, setMobileTab] = useState<'chat' | 'players'>('chat');
+  const [unreadChat, setUnreadChat] = useState(0);
+  const seenMsgCountRef = useRef(messages.length);
+  useEffect(() => {
+    if (mobileTab === 'chat') {
+      seenMsgCountRef.current = messages.length;
+      setUnreadChat(0);
+    } else if (messages.length > seenMsgCountRef.current) {
+      setUnreadChat(messages.length - seenMsgCountRef.current);
+    }
+  }, [messages.length, mobileTab]);
+
+  // On-screen keyboard detection via visualViewport so canvas & word bar stay visible
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [vpHeight, setVpHeight] = useState<number | null>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const handleResize = () => {
+      const isKb = vv.height < window.innerHeight * 0.78;
+      setKeyboardOpen(isKb);
+      setVpHeight(Math.round(vv.height));
+    };
+    handleResize();
+    vv.addEventListener('resize', handleResize);
+    return () => vv.removeEventListener('resize', handleResize);
+  }, []);
 
   const privateChatActive =
     room.phase === 'DRAWING' && (isDrawer || Boolean(me?.hasGuessed));
@@ -97,7 +149,10 @@ export function GameView({
   const podiumOrder = [podium[1], podium[0], podium[2]]; // 2nd, 1st, 3rd visual layout
 
   return (
-    <main className="game-page">
+    <main
+      className={`game-page ${keyboardOpen ? 'is-keyboard-open' : ''}`}
+      style={keyboardOpen && vpHeight ? { maxHeight: `${vpHeight}px` } : undefined}
+    >
       <header className="game-topbar card">
         <div className="topbar-left">
           <div className={`timer-badge ${isUrgent ? 'is-urgent' : ''}`} data-testid="game-timer">
@@ -158,6 +213,7 @@ export function GameView({
 
         <div className="topbar-right">
           <span className="room-code-mini">{room.code}</span>
+          <MuteButton muted={muted} onToggle={onToggleMute} />
           <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
             Leave
           </button>
@@ -170,7 +226,32 @@ export function GameView({
         </div>
       )}
 
-      <div className="game-grid">
+      <div className="game-grid" data-mobile-tab={mobileTab}>
+        {/* Mobile tab switcher (hidden on desktop) */}
+        <div className="mobile-tab-bar" role="tablist" aria-label="Game panels">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === 'chat'}
+            className={`mobile-tab-btn ${mobileTab === 'chat' ? 'is-active' : ''}`}
+            data-testid="mobile-tab-chat"
+            onClick={() => setMobileTab('chat')}
+          >
+            Chat
+            {unreadChat > 0 && <span className="tab-unread">{unreadChat}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === 'players'}
+            className={`mobile-tab-btn ${mobileTab === 'players' ? 'is-active' : ''}`}
+            data-testid="mobile-tab-players"
+            onClick={() => setMobileTab('players')}
+          >
+            Players ({room.players.length})
+          </button>
+        </div>
+
         {/* Players column */}
         <section className="card game-players-panel">
           <div className="panel-header">

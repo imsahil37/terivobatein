@@ -10,11 +10,13 @@ import {
 } from '@terivobatein/shared';
 import { AvatarSvg, CrownIcon, PencilIcon } from './AvatarSvg';
 import { DrawingBoard, type DrawingBoardHandle } from './DrawingBoard';
+import { MuteButton } from './MuteButton';
 
 interface LobbyViewProps {
   room: RoomSnapshot;
   playerId: string;
   notice: { message: string; tone: 'info' | 'warn' } | null;
+  muted: boolean;
   error: string | null;
   drawingBoardRef: RefObject<DrawingBoardHandle | null>;
   initialDrawingCommands: DrawingCommand[];
@@ -26,6 +28,7 @@ interface LobbyViewProps {
   onStartGame: () => void;
   onVoteKick: (targetId: string) => void;
   onHostKick: (targetId: string) => void;
+  onToggleMute: () => void;
   onLeaveRoom: () => void;
 }
 
@@ -33,6 +36,7 @@ export function LobbyView({
   room,
   playerId,
   notice,
+  muted,
   error,
   drawingBoardRef,
   initialDrawingCommands,
@@ -44,6 +48,7 @@ export function LobbyView({
   onStartGame,
   onVoteKick,
   onHostKick,
+  onToggleMute,
   onLeaveRoom,
 }: LobbyViewProps) {
   const me = room.players.find((p) => p.id === playerId);
@@ -144,9 +149,12 @@ export function LobbyView({
           </button>
         </div>
 
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
-          Leave
-        </button>
+        <div className="topbar-right">
+          <MuteButton muted={muted} onToggle={onToggleMute} />
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onLeaveRoom}>
+            Leave
+          </button>
+        </div>
       </header>
 
       {(notice || error) && (

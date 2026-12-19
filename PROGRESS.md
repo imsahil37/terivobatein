@@ -109,6 +109,22 @@
   - `server/src/robustness.test.ts` (3 integration tests covering seat hold + reconnect + drawer disconnect 0 pts + mid-game join, abandoned host expiry/handoff + empty-room cleanup, and majority vote kick + direct host kick + blocked rejoin + chat rate limiting). Total Vitest suite: **27/27 passing**.
   - Verified in **3 real Chromium Headless Shell tabs**: lobby host refresh keeps crown, choosing-word drawer refresh ends turn without stalling, mid-game join during drawing sees blanks only, guesser refresh mid-game keeps seat & score, and host kick returns kicked tab to HomeView with alert — zero console/page errors.
 
+### Milestone 6: Polish
+- **Original Web Audio sound effects & mute toggle** (`client/src/`):
+  - `sound.ts`: zero-dependency Web Audio synthesizer for `tick` (last 10 s of drawing), `correct`, `turnStart`, `join`, `leave`, and `gameOver`. Lazily creates and unlocks `AudioContext` on first user gesture for iOS Safari/Chrome compatibility.
+  - `components/MuteButton.tsx`: global mute toggle persisted in `localStorage` (`terivobatein:muted`), available on Home, Lobby, and Game screens.
+- **Upgraded Avatar Builder** (`client/src/components/AvatarBuilder.tsx`):
+  - Circular animated preview, Random button, single-row 10-color grid, and `‹ / ›` steppers for Eyes, Mouth, and Gear.
+- **"Waking up the server" connection UI** (`App.tsx`, `HomeView.tsx`, `styles.css`):
+  - Shows a reassuring animated spinner card on `HomeView` and a sticky top reconnecting bar inside rooms when disconnected or retrying (no keep-alive tricks — purely client retry feedback).
+- **Mobile tabbed layout & on-screen keyboard handling** (`GameView.tsx`, `styles.css`):
+  - At `<= 960px`: compact pinned top bar (round, timer, mute, leave, full-width word blanks), 4:3 canvas on top, tools below, and a **Chat / Players** tab switcher with unread message badge.
+  - Tracks `window.visualViewport` resize to add `.is-keyboard-open` when the on-screen keyboard shrinks the viewport, capping height and shrinking the canvas cleanly so the keyboard never covers the canvas or word display.
+  - Widened desktop Players column (`minmax(248px, 290px)`) so `"Alice (you)"` + pencil + crown icons no longer truncate.
+- **Verification**:
+  - `npm run build` passed cleanly; `npm test`: **27/27 passing**.
+  - Verified **laptop (1360×860) + phone (390×844 touch)** live game in Chromium Headless Shell: avatar builder steppers, mute toggle persistence across reload, live drawing & mobile Chat/Players tab switching, guessing to turn end, desktop name non-truncation, and `"Waking up the server..."` banner when Socket.IO is unreachable — zero console/page errors.
+
 ## Decisions made
 - **Git repository already existed**: Initial commit (`9642a0d`) was already present on `master`, so `git init` was skipped.
 - **Room code format**: 5-character uppercase codes from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (ambiguous `O`, `0`, `I`, `1`, `L` excluded).
@@ -139,8 +155,12 @@
 - **Disconnected non-drawers in `allNonDrawersGuessed`**: Only connected non-drawers are required to guess so a dropped player cannot stall the turn timer for 80 s.
 - **Mid-game join turn order**: Added to `pendingNextRoundPlayers` and appended to `turnOrder` when the next round starts, matching Section 4.1.
 
+- **Synthesized Web Audio sounds**: Used pure Web Audio API tones/sweeps in `sound.ts` instead of external audio files so sounds are 100% original, instant, offline-safe, and add zero bundle weight.
+- **Single-DOM mobile tabs**: Used `data-mobile-tab` CSS toggling on `.game-grid` so switching between Chat and Players on mobile never loses chat scroll position or input draft text.
+- **Keyboard handling**: Paired `interactive-widget=resizes-content` in `index.html` with a `window.visualViewport` height threshold (`< 0.78 * innerHeight`) so both Android Chrome and iOS Safari keep the word bar and canvas visible above the on-screen keyboard.
+
 ## Known issues / follow-ups
-- On 1360px desktop, `"Alice (you)"` in the left players column truncates slightly when both pencil and crown icons are visible; polish in Milestone 6.
+- None blocking. Real-device audio/mic check will happen with Milestone 7 and the final device matrix.
 
 ## Next
-- **Milestone 6: Polish** — richer avatar builder, Web Audio original sound effects (countdown tick last 10 s, correct guess, turn start, join/leave, game over) with localStorage mute toggle, dedicated mobile tabbed layout (canvas top, tools below, Chat/Players tabs), on-screen keyboard handling, and a friendly "waking up the server" connection screen.
+- **Milestone 7: Voice** — `POST /api/voice-token` with `livekit-server-sdk` (verified against room membership), `VoiceProvider` interface, `livekit-client` join/leave/mute/auto-mute-drawer/speaking-indicator/per-player-volume UI. **Requires the user's LiveKit Cloud credentials (`LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`) in local `.env` before testing.**
