@@ -147,36 +147,21 @@ export function GameView({
     }
   }, [messages.length, mobileTab]);
 
-  // On-screen keyboard detection via visualViewport + focus so canvas & word bar stay pinned
+  // On-screen keyboard detection via visualViewport so canvas & word bar stay visible
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [vpHeight, setVpHeight] = useState<number | null>(null);
-  const [vpOffsetTop, setVpOffsetTop] = useState(0);
-  const [chatFocused, setChatFocused] = useState(false);
-
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
-    const handleViewport = () => {
-      const isNarrow = window.matchMedia('(max-width: 960px)').matches;
-      const isKb = isNarrow && vv.height < window.innerHeight * 0.82;
+    const handleResize = () => {
+      const isKb = vv.height < window.innerHeight * 0.78;
       setKeyboardOpen(isKb);
       setVpHeight(Math.round(vv.height));
-      setVpOffsetTop(Math.round(vv.offsetTop));
-      if (isKb && window.scrollY > 0) {
-        window.scrollTo(0, 0);
-      }
     };
-    handleViewport();
-    vv.addEventListener('resize', handleViewport);
-    vv.addEventListener('scroll', handleViewport);
-    return () => {
-      vv.removeEventListener('resize', handleViewport);
-      vv.removeEventListener('scroll', handleViewport);
-    };
+    handleResize();
+    vv.addEventListener('resize', handleResize);
+    return () => vv.removeEventListener('resize', handleResize);
   }, []);
-
-  const mobileTypingMode =
-    keyboardOpen || (chatFocused && window.matchMedia('(max-width: 960px)').matches);
 
   const privateChatActive =
     room.phase === 'DRAWING' && (isDrawer || Boolean(me?.hasGuessed));
@@ -192,16 +177,8 @@ export function GameView({
 
   return (
     <main
-      className={`game-page ${mobileTypingMode ? 'is-keyboard-open' : ''}`}
-      style={
-        mobileTypingMode && vpHeight
-          ? {
-              height: `${vpHeight}px`,
-              maxHeight: `${vpHeight}px`,
-              top: `${vpOffsetTop}px`,
-            }
-          : undefined
-      }
+      className={`game-page ${keyboardOpen ? 'is-keyboard-open' : ''}`}
+      style={keyboardOpen && vpHeight ? { maxHeight: `${vpHeight}px` } : undefined}
     >
       <header className="game-topbar card">
         <div className="topbar-left">
@@ -586,8 +563,6 @@ export function GameView({
           placeholder={chatPlaceholder}
           privateMode={privateChatActive}
           onSend={onSendChat}
-          onInputFocus={() => setChatFocused(true)}
-          onInputBlur={() => setChatFocused(false)}
         />
       </div>
     </main>

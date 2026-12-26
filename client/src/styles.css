@@ -1650,65 +1650,26 @@ select:disabled,
     height: 34px;
   }
 
-  /* On-screen keyboard / chat-focus handling: pin word bar + canvas above keyboard with zero page scroll */
+  /* On-screen keyboard handling: keep word bar + canvas visible above keyboard */
   .game-page.is-keyboard-open {
-    position: fixed;
-    left: 0;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    overflow: hidden;
+    overflow-y: auto;
     padding: 6px 8px;
     gap: 6px;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .game-page.is-keyboard-open .game-topbar {
-    flex-shrink: 0;
-    padding: 6px 10px;
-  }
-
-  .game-page.is-keyboard-open .game-grid {
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-    gap: 6px;
-  }
-
-  .game-page.is-keyboard-open .game-canvas-panel {
-    flex-shrink: 0;
-    padding: 6px;
   }
 
   .game-page.is-keyboard-open .canvas-frame {
-    height: min(36vh, 210px);
+    max-height: 34vh;
     width: auto;
     max-width: 100%;
-    margin: 0 auto;
   }
 
   .game-page.is-keyboard-open .toolbar,
-  .game-page.is-keyboard-open .readonly-bar,
-  .game-page.is-keyboard-open .mobile-tab-bar,
-  .game-page.is-keyboard-open .chat-header,
-  .game-page.is-keyboard-open .drawing-vote-bar,
-  .game-page.is-keyboard-open .drawing-vote-tally {
+  .game-page.is-keyboard-open .readonly-bar {
     display: none;
   }
 
   .game-page.is-keyboard-open .chat-panel {
-    flex: 1;
-    height: auto;
-    min-height: 0;
-    max-height: none;
-    padding: 8px;
-    overflow: hidden;
-  }
-
-  .game-page.is-keyboard-open .chat-messages {
-    min-height: 0;
-    margin-bottom: 6px;
+    height: 170px;
   }
 
   .avatar-builder {

@@ -6,20 +6,11 @@ interface ChatPanelProps {
   placeholder: string;
   privateMode?: boolean;
   onSend: (text: string) => void;
-  onInputFocus?: () => void;
-  onInputBlur?: () => void;
 }
 
 const AUTO_SCROLL_THRESHOLD_PX = 60;
 
-export function ChatPanel({
-  messages,
-  placeholder,
-  privateMode,
-  onSend,
-  onInputFocus,
-  onInputBlur,
-}: ChatPanelProps) {
+export function ChatPanel({ messages, placeholder, privateMode, onSend }: ChatPanelProps) {
   const [text, setText] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
@@ -51,17 +42,6 @@ export function ChatPanel({
     forceScrollNextRef.current = true;
     onSend(trimmed);
     setText('');
-  }
-
-  function handleInputFocus() {
-    onInputFocus?.();
-    // Prevent mobile browsers from scrolling the whole page away from the word bar & canvas
-    // as soon as the chat cursor focuses and starts blinking.
-    if (window.matchMedia('(max-width: 960px)').matches) {
-      window.scrollTo(0, 0);
-      window.requestAnimationFrame(() => window.scrollTo(0, 0));
-      window.setTimeout(() => window.scrollTo(0, 0), 80);
-    }
   }
 
   return (
@@ -105,15 +85,8 @@ export function ChatPanel({
           maxLength={GAME_CONFIG.CHAT_MAX_LENGTH}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onFocus={handleInputFocus}
-          onBlur={onInputBlur}
         />
-        <button
-          type="submit"
-          className="btn btn-secondary btn-sm"
-          disabled={!text.trim()}
-          onMouseDown={(e) => e.preventDefault()}
-        >
+        <button type="submit" className="btn btn-secondary btn-sm" disabled={!text.trim()}>
           Send
         </button>
       </form>
