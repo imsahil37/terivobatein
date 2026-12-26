@@ -11,7 +11,7 @@ import {
 } from '@terivobatein/shared';
 import { soundEngine } from '../sound';
 import { AvatarSvg, CrownIcon, PencilIcon } from './AvatarSvg';
-import { ChatPanel } from './ChatPanel';
+import { ChatInputForm, ChatPanel } from './ChatPanel';
 import { DrawingBoard, type DrawingBoardHandle } from './DrawingBoard';
 import { MuteButton } from './MuteButton';
 import { VoiceControls } from './VoiceControls';
@@ -147,21 +147,28 @@ export function GameView({
     }
   }, [messages.length, mobileTab]);
 
-  // On-screen keyboard detection via visualViewport so canvas & word bar stay visible
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [vpHeight, setVpHeight] = useState<number | null>(null);
+  // Mobile viewport query for placing the guess input cleanly right under the canvas (zero resize!)
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 960px)').matches : false,
+  );
+
   useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const handleResize = () => {
-      const isKb = vv.height < window.innerHeight * 0.78;
-      setKeyboardOpen(isKb);
-      setVpHeight(Math.round(vv.height));
-    };
-    handleResize();
-    vv.addEventListener('resize', handleResize);
-    return () => vv.removeEventListener('resize', handleResize);
+    const mq = window.matchMedia('(max-width: 960px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  const [chatDraft, setChatDraft] = useState('');
+  const [ownSendTick, setOwnSendTick] = useState(0);
+  function handleChatSubmit() {
+    const trimmed = chatDraft.trim();
+    if (!trimmed) return;
+    setOwnSendTick((t) => t + 1);
+    onSendChat(trimmed);
+    setChatDraft('');
+  }
 
   const privateChatActive =
     room.phase === 'DRAWING' && (isDrawer || Boolean(me?.hasGuessed));
@@ -176,10 +183,7 @@ export function GameView({
   const podiumOrder = [podium[1], podium[0], podium[2]]; // 2nd, 1st, 3rd visual layout
 
   return (
-    <main
-      className={`game-page ${keyboardOpen ? 'is-keyboard-open' : ''}`}
-      style={keyboardOpen && vpHeight ? { maxHeight: `${vpHeight}px` } : undefined}
-    >
+    <main className="game-page">
       <header className="game-topbar card">
         <div className="topbar-left">
           <div className={`timer-badge ${isUrgent ? 'is-urgent' : ''}`} data-testid="game-timer">
@@ -557,12 +561,28 @@ export function GameView({
           </div>
         </section>
 
+        {/* On mobile, keep guess input cleanly right under the canvas (zero resize / zero lag!) */}
+        {isMobile && (
+          <div className="card mobile-guess-bar" data-testid="mobile-guess-bar">
+            <ChatInputForm
+              value={chatDraft}
+              placeholder={chatPlaceholder}
+              onChange={setChatDraft}
+              onSubmit={handleChatSubmit}
+            />
+          </div>
+        )}
+
         {/* Right chat panel */}
         <ChatPanel
           messages={messages}
           placeholder={chatPlaceholder}
           privateMode={privateChatActive}
-          onSend={onSendChat}
+          hideInput={isMobile}
+          draft={chatDraft}
+          ownSendTick={ownSendTick}
+          onDraftChange={setChatDraft}
+          onSend={handleChatSubmit}
         />
       </div>
     </main>

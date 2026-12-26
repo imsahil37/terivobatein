@@ -1,20 +1,69 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, type FormEvent } from 'react';
 import { GAME_CONFIG, type ChatMessage } from '@terivobatein/shared';
+
+interface ChatInputFormProps {
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+}
+
+export function ChatInputForm({ value, placeholder, onChange, onSubmit }: ChatInputFormProps) {
+  function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!value.trim()) return;
+    onSubmit();
+  }
+
+  return (
+    <form className="chat-form" onSubmit={handleSubmit}>
+      <input
+        type="text"
+        className="text-input chat-input"
+        data-testid="chat-input"
+        placeholder={placeholder}
+        maxLength={GAME_CONFIG.CHAT_MAX_LENGTH}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <button
+        type="submit"
+        className="btn btn-secondary btn-sm"
+        disabled={!value.trim()}
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        Send
+      </button>
+    </form>
+  );
+}
 
 interface ChatPanelProps {
   messages: ChatMessage[];
   placeholder: string;
   privateMode?: boolean;
-  onSend: (text: string) => void;
+  hideInput?: boolean;
+  draft: string;
+  ownSendTick: number;
+  onDraftChange: (value: string) => void;
+  onSend: () => void;
 }
 
 const AUTO_SCROLL_THRESHOLD_PX = 60;
 
-export function ChatPanel({ messages, placeholder, privateMode, onSend }: ChatPanelProps) {
-  const [text, setText] = useState('');
+export function ChatPanel({
+  messages,
+  placeholder,
+  privateMode,
+  hideInput = false,
+  draft,
+  ownSendTick,
+  onDraftChange,
+  onSend,
+}: ChatPanelProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
-  const forceScrollNextRef = useRef(false);
+  const lastOwnTickRef = useRef(ownSendTick);
 
   function handleListScroll() {
     const el = listRef.current;
@@ -26,23 +75,16 @@ export function ChatPanel({ messages, placeholder, privateMode, onSend }: ChatPa
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
+    const isOwnSend = ownSendTick !== lastOwnTickRef.current;
+    lastOwnTickRef.current = ownSendTick;
+
     // Scroll ONLY the internal chat box container — never use scrollIntoView(),
     // which scrolls outer ancestors and pulls the drawer away from the canvas.
-    if (forceScrollNextRef.current || stickToBottomRef.current) {
+    if (isOwnSend || stickToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       stickToBottomRef.current = true;
     }
-    forceScrollNextRef.current = false;
-  }, [messages.length]);
-
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    forceScrollNextRef.current = true;
-    onSend(trimmed);
-    setText('');
-  }
+  }, [messages.length, ownSendTick]);
 
   return (
     <section className="card chat-panel" data-testid="chat-panel">
@@ -76,20 +118,14 @@ export function ChatPanel({ messages, placeholder, privateMode, onSend }: ChatPa
         ))}
       </div>
 
-      <form className="chat-form" onSubmit={handleSubmit}>
-        <input
-          type="text"
-          className="text-input chat-input"
-          data-testid="chat-input"
+      {!hideInput && (
+        <ChatInputForm
+          value={draft}
           placeholder={placeholder}
-          maxLength={GAME_CONFIG.CHAT_MAX_LENGTH}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={onDraftChange}
+          onSubmit={onSend}
         />
-        <button type="submit" className="btn btn-secondary btn-sm" disabled={!text.trim()}>
-          Send
-        </button>
-      </form>
+      )}
     </section>
   );
 }
