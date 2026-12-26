@@ -14,6 +14,7 @@ import {
   sanitizeFillPayload,
   sanitizeStrokeChunk,
   type ClientToServerEvents,
+  type DrawingVoteValue,
   type RoomSettings,
   type ServerToClientEvents,
   type VoiceTokenResponse,
@@ -143,6 +144,10 @@ export function createServerApp(options: ServerAppOptions = {}) {
   const kickRateLimiter = new SlidingWindowRateLimiter(
     GAME_CONFIG.KICK_RATE_LIMIT_WINDOW_MS,
     GAME_CONFIG.KICK_RATE_LIMIT_MAX_ACTIONS,
+  );
+  const voteRateLimiter = new SlidingWindowRateLimiter(
+    GAME_CONFIG.VOTE_RATE_LIMIT_WINDOW_MS,
+    GAME_CONFIG.VOTE_RATE_LIMIT_MAX_ACTIONS,
   );
   const voiceTokenRateLimiter = new SlidingWindowRateLimiter(
     GAME_CONFIG.VOICE_TOKEN_RATE_LIMIT_WINDOW_MS,
@@ -561,6 +566,26 @@ export function createServerApp(options: ServerAppOptions = {}) {
       reply?.({ ok: true });
     });
 
+    socket.on(EVENTS.DRAWING_VOTE, (payload, ack) => {
+      const reply = typeof ack === 'function' ? ack : undefined;
+      const context = roomManager.getRoomForSocket(socket.id);
+      if (!context) {
+        reply?.({ ok: false, error: 'You are not in a room.' });
+        return;
+      }
+      if (!voteRateLimiter.allow(socket.id)) {
+        reply?.({ ok: false, error: 'Slow down! Voting too fast.' });
+        return;
+      }
+      const vote = payload?.vote as DrawingVoteValue;
+      const result = context.room.voteDrawing(context.playerId, vote);
+      if (!result.ok) {
+        reply?.({ ok: false, error: result.error });
+        return;
+      }
+      reply?.({ ok: true });
+    });
+
     socket.on(EVENTS.CHAT_SEND, (payload, ack) => {
       const reply = typeof ack === 'function' ? ack : undefined;
       const context = roomManager.getRoomForSocket(socket.id);
@@ -628,6 +653,7 @@ export function createServerApp(options: ServerAppOptions = {}) {
       drawRateLimiter.clear(socket.id);
       chatRateLimiter.clear(socket.id);
       kickRateLimiter.clear(socket.id);
+      voteRateLimiter.clear(socket.id);
 
       const disconnected = roomManager.disconnectBySocket(socket.id);
       if (disconnected && !disconnected.endedDrawerTurn && !disconnected.room.isEmpty) {

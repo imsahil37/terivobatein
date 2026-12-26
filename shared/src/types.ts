@@ -50,6 +50,13 @@ export interface TurnPlayerScore {
   isDrawer: boolean;
 }
 
+export type DrawingVoteValue = 'like' | 'dislike';
+
+export interface DrawingVoteSummary {
+  likes: number;
+  dislikes: number;
+}
+
 export interface RoomSnapshot {
   code: string;
   phase: GamePhase;
@@ -66,9 +73,17 @@ export interface RoomSnapshot {
   firstGuessTriggered: boolean;
   kickVotes: Record<string, number>;
   kickVotesNeeded: number;
+  drawingVotes: DrawingVoteSummary;
 }
 
-export type ChatMessageKind = 'chat' | 'private_chat' | 'system' | 'correct' | 'close';
+export type ChatMessageKind =
+  | 'chat'
+  | 'private_chat'
+  | 'system'
+  | 'correct'
+  | 'close'
+  | 'like'
+  | 'dislike';
 
 export interface ChatMessage {
   id: string;
@@ -165,6 +180,7 @@ export const EVENTS = {
   GAME_CHOOSE_WORD: 'game:choose_word',
   GAME_SECRET_WORD: 'game:secret_word',
   GAME_RETURN_LOBBY: 'game:return_lobby',
+  DRAWING_VOTE: 'game:drawing_vote',
   CHAT_SEND: 'chat:send',
   CHAT_MESSAGE: 'chat:message',
   DRAW_STROKE_CHUNK: 'draw:stroke_chunk',
@@ -212,6 +228,10 @@ export interface ClientToServerEvents {
   [EVENTS.GAME_START]: (ack?: (response: SocketAck) => void) => void;
   [EVENTS.GAME_CHOOSE_WORD]: (payload: { index: number }, ack?: (response: SocketAck) => void) => void;
   [EVENTS.GAME_RETURN_LOBBY]: (ack?: (response: SocketAck) => void) => void;
+  [EVENTS.DRAWING_VOTE]: (
+    payload: { vote: DrawingVoteValue },
+    ack?: (response: SocketAck) => void,
+  ) => void;
   [EVENTS.CHAT_SEND]: (payload: { text: string }, ack?: (response: SocketAck) => void) => void;
   [EVENTS.DRAW_STROKE_CHUNK]: (payload: StrokeChunkPayload) => void;
   [EVENTS.DRAW_FILL]: (payload: FillPayload) => void;

@@ -8,18 +8,38 @@ interface ChatPanelProps {
   onSend: (text: string) => void;
 }
 
+const AUTO_SCROLL_THRESHOLD_PX = 60;
+
 export function ChatPanel({ messages, placeholder, privateMode, onSend }: ChatPanelProps) {
   const [text, setText] = useState('');
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const forceScrollNextRef = useRef(false);
+
+  function handleListScroll() {
+    const el = listRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom <= AUTO_SCROLL_THRESHOLD_PX;
+  }
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+    const el = listRef.current;
+    if (!el) return;
+    // Scroll ONLY the internal chat box container — never use scrollIntoView(),
+    // which scrolls outer ancestors and pulls the drawer away from the canvas.
+    if (forceScrollNextRef.current || stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      stickToBottomRef.current = true;
+    }
+    forceScrollNextRef.current = false;
   }, [messages.length]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed) return;
+    forceScrollNextRef.current = true;
     onSend(trimmed);
     setText('');
   }
@@ -35,7 +55,12 @@ export function ChatPanel({ messages, placeholder, privateMode, onSend }: ChatPa
         )}
       </div>
 
-      <div className="chat-messages" data-testid="chat-messages">
+      <div
+        ref={listRef}
+        className="chat-messages"
+        data-testid="chat-messages"
+        onScroll={handleListScroll}
+      >
         {messages.map((msg) => (
           <div key={msg.id} className={`chat-line kind-${msg.kind}`}>
             {msg.kind === 'private_chat' && <span className="chat-priv-tag">[G] </span>}
@@ -49,7 +74,6 @@ export function ChatPanel({ messages, placeholder, privateMode, onSend }: ChatPa
             )}
           </div>
         ))}
-        <div ref={endRef} />
       </div>
 
       <form className="chat-form" onSubmit={handleSubmit}>

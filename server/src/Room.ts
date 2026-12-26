@@ -6,6 +6,8 @@ import {
   parseCustomWords,
   type AvatarConfig,
   type ChatMessage,
+  type DrawingVoteSummary,
+  type DrawingVoteValue,
   type GamePhase,
   type PlayerSummary,
   type RoomSettings,
@@ -118,6 +120,7 @@ export class Room {
   private readonly disconnectTimers = new Map<string, NodeJS.Timeout>();
   private readonly kickVotes = new Map<string, Set<string>>();
   private readonly kickedTokens = new Set<string>();
+  private readonly drawingVotes = new Map<string, DrawingVoteValue>();
 
   private phaseTimer: NodeJS.Timeout | null = null;
   private hintTimers: NodeJS.Timeout[] = [];
@@ -437,6 +440,7 @@ export class Room {
 
     this.cancelDisconnectTimer(playerId);
     this.clearVotesFor(playerId);
+    this.drawingVotes.delete(playerId);
     const wasDrawer = this.turnDrawerId === playerId;
     this.players.delete(playerId);
     this.pendingNextRoundPlayers = this.pendingNextRoundPlayers.filter((id) => id !== playerId);
@@ -626,6 +630,53 @@ export class Room {
     return { ok: true };
   }
 
+  voteDrawing(
+    playerId: string,
+    vote: DrawingVoteValue,
+  ): { ok: true } | { ok: false; error: string } {
+    const player = this.players.get(playerId);
+    if (!player) {
+      return { ok: false, error: 'Player not found.' };
+    }
+    if (this.phase !== 'DRAWING') {
+      return { ok: false, error: 'You can only rate drawings while someone is drawing.' };
+    }
+    if (player.id === this.turnDrawerId) {
+      return { ok: false, error: 'You cannot rate your own drawing.' };
+    }
+    if (vote !== 'like' && vote !== 'dislike') {
+      return { ok: false, error: 'Invalid vote.' };
+    }
+
+    const previous = this.drawingVotes.get(playerId);
+    if (previous === vote) {
+      return { ok: true };
+    }
+
+    this.drawingVotes.set(playerId, vote);
+    this.callbacks?.onChatToAll(
+      this,
+      makeChatMessage(
+        vote,
+        vote === 'like'
+          ? `${player.name} liked the drawing!`
+          : `${player.name} disliked the drawing!`,
+      ),
+    );
+    this.callbacks?.onStateChange(this);
+    return { ok: true };
+  }
+
+  private getDrawingVoteSummary(): DrawingVoteSummary {
+    let likes = 0;
+    let dislikes = 0;
+    for (const v of this.drawingVotes.values()) {
+      if (v === 'like') likes += 1;
+      else dislikes += 1;
+    }
+    return { likes, dislikes };
+  }
+
   returnToLobby(actorPlayerId?: string): { ok: true } | { ok: false; error: string } {
     if (actorPlayerId !== undefined) {
       if (!this.isHost(actorPlayerId)) {
@@ -649,6 +700,7 @@ export class Room {
     this.drawDurationMs = 0;
     this.firstGuessTriggered = false;
     this.turnGuesserGains.clear();
+    this.drawingVotes.clear();
     this.revealedWord = null;
     this.turnScores = null;
     this.turnDrawerId = this.hostId;
@@ -733,6 +785,7 @@ export class Room {
           .filter(([, count]) => count > 0),
       ),
       kickVotesNeeded: this.getKickVotesNeeded(),
+      drawingVotes: this.getDrawingVoteSummary(),
     };
   }
 
@@ -785,6 +838,7 @@ export class Room {
     this.secretWord = null;
     this.revealedHintIndices.clear();
     this.turnGuesserGains.clear();
+    this.drawingVotes.clear();
     this.firstGuessTriggered = false;
     this.revealedWord = null;
     this.turnScores = null;
@@ -829,6 +883,7 @@ export class Room {
     this.wordChoices = [];
     this.revealedHintIndices.clear();
     this.turnGuesserGains.clear();
+    this.drawingVotes.clear();
     this.firstGuessTriggered = false;
     this.revealedWord = null;
     this.turnScores = null;

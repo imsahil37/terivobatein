@@ -2074,3 +2074,101 @@ select:disabled,
     flex: 1;
   }
 }
+
+/* ===== Drawing Like / Dislike Buttons & Chat Lines ===== */
+.drawing-vote-bar,
+.drawing-vote-tally {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vote-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  padding: 6px 9px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(31, 35, 41, 0.14);
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(4px);
+  color: var(--text-muted);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  transition: transform 0.08s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.vote-icon-btn:active {
+  transform: scale(0.95);
+}
+
+.vote-icon-btn.is-like:hover,
+.vote-icon-btn.is-like.is-active {
+  background: #ebfbee;
+  border-color: #69db7c;
+  color: #2b8a3e;
+}
+
+.vote-icon-btn.is-dislike:hover,
+.vote-icon-btn.is-dislike.is-active {
+  background: #fff5f5;
+  border-color: #ffa8a8;
+  color: #c92a2a;
+}
+
+.drawing-vote-tally {
+  pointer-events: none;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(31, 35, 41, 0.12);
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.tally-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tally-item.is-like {
+  color: #2b8a3e;
+}
+
+.tally-item.is-dislike {
+  color: #c92a2a;
+}
+
+.chat-line.kind-like {
+  color: #2b8a3e;
+  font-weight: 700;
+  font-style: italic;
+}
+
+.chat-line.kind-dislike {
+  color: #c92a2a;
+  font-weight: 700;
+  font-style: italic;
+}
+
+@media (max-width: 600px) {
+  .drawing-vote-bar,
+  .drawing-vote-tally {
+    top: 6px;
+    right: 6px;
+    gap: 4px;
+  }
+
+  .vote-icon-btn {
+    padding: 5px 7px;
+    font-size: 0.74rem;
+  }
+}

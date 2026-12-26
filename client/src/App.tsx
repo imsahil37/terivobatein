@@ -8,6 +8,7 @@ import {
   type ChatMessage,
   type ClearCommand,
   type DrawingCommand,
+  type DrawingVoteValue,
   type DrawSyncPayload,
   type FillCommand,
   type FillPayload,
@@ -97,6 +98,7 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [secretWord, setSecretWord] = useState<string | null>(null);
   const [wordChoices, setWordChoices] = useState<WordChoicesPayload | null>(null);
+  const [myDrawingVote, setMyDrawingVote] = useState<DrawingVoteValue | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; tone: 'info' | 'warn' } | null>(null);
@@ -264,6 +266,9 @@ export function App() {
       }
       if (snapshot.phase !== 'DRAWING') {
         setSecretWord(null);
+        setMyDrawingVote(null);
+      } else if (prev && prev.phase !== 'DRAWING') {
+        setMyDrawingVote(null);
       }
     };
     const handleNotice = (payload: { message: string; tone?: 'info' | 'warn' }) => {
@@ -513,7 +518,17 @@ export function App() {
     });
   }, []);
 
-  function handleLeaveRoom() {
+  const handleDrawingVote = useCallback((vote: DrawingVoteValue) => {
+    socketRef.current?.emit(EVENTS.DRAWING_VOTE, { vote }, (res) => {
+      if (res && !res.ok) {
+        setError(res.error);
+        return;
+      }
+      setMyDrawingVote(vote);
+    });
+  }, []);
+
+  const handleLeaveRoom = () => {
     void voiceRef.current?.leave();
     const socket = socketRef.current;
     socket?.emit(EVENTS.ROOM_LEAVE);
@@ -624,6 +639,8 @@ export function App() {
             onVoteKick={handleVoteKick}
             onHostKick={handleHostKick}
             onToggleMute={handleToggleMute}
+            myDrawingVote={myDrawingVote}
+            onDrawingVote={handleDrawingVote}
             voiceState={voiceState}
             voiceMuted={voiceMuted}
             voiceAutoMuted={voiceAutoMuted}

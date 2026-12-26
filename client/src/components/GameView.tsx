@@ -3,6 +3,7 @@ import {
   GAME_CONFIG,
   type ChatMessage,
   type DrawingCommand,
+  type DrawingVoteValue,
   type FillPayload,
   type RoomSnapshot,
   type StrokeChunkPayload,
@@ -36,6 +37,8 @@ interface GameViewProps {
   onVoteKick: (targetId: string) => void;
   onHostKick: (targetId: string) => void;
   onToggleMute: () => void;
+  myDrawingVote: DrawingVoteValue | null;
+  onDrawingVote: (vote: DrawingVoteValue) => void;
   voiceState: VoiceConnectionState;
   voiceMuted: boolean;
   voiceAutoMuted: boolean;
@@ -91,6 +94,8 @@ export function GameView({
   onVoteKick,
   onHostKick,
   onToggleMute,
+  myDrawingVote,
+  onDrawingVote,
   voiceState,
   voiceMuted,
   voiceAutoMuted,
@@ -395,6 +400,62 @@ export function GameView({
               onClear={onDrawClear}
               onUndo={onDrawUndo}
             />
+
+            {room.phase === 'DRAWING' && !isDrawer && (
+              <div className="drawing-vote-bar" data-testid="drawing-vote-bar">
+                <button
+                  type="button"
+                  className={`vote-icon-btn is-like ${myDrawingVote === 'like' ? 'is-active' : ''}`}
+                  data-testid="drawing-like-btn"
+                  title="Like this drawing"
+                  aria-label="Like this drawing"
+                  aria-pressed={myDrawingVote === 'like'}
+                  onClick={() => onDrawingVote('like')}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z" />
+                    <path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
+                  </svg>
+                  {room.drawingVotes.likes > 0 && <span>{room.drawingVotes.likes}</span>}
+                </button>
+                <button
+                  type="button"
+                  className={`vote-icon-btn is-dislike ${myDrawingVote === 'dislike' ? 'is-active' : ''}`}
+                  data-testid="drawing-dislike-btn"
+                  title="Dislike this drawing"
+                  aria-label="Dislike this drawing"
+                  aria-pressed={myDrawingVote === 'dislike'}
+                  onClick={() => onDrawingVote('dislike')}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10z" />
+                    <path d="M17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" />
+                  </svg>
+                  {room.drawingVotes.dislikes > 0 && <span>{room.drawingVotes.dislikes}</span>}
+                </button>
+              </div>
+            )}
+
+            {room.phase === 'DRAWING' &&
+              isDrawer &&
+              (room.drawingVotes.likes > 0 || room.drawingVotes.dislikes > 0) && (
+                <div className="drawing-vote-tally" data-testid="drawing-vote-tally" aria-label="Drawing ratings">
+                  <span className="tally-item is-like">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z" />
+                      <path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
+                    </svg>
+                    {room.drawingVotes.likes}
+                  </span>
+                  <span className="tally-item is-dislike">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10z" />
+                      <path d="M17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" />
+                    </svg>
+                    {room.drawingVotes.dislikes}
+                  </span>
+                </div>
+              )}
 
             {room.phase === 'CHOOSING_WORD' && (
               <div className="canvas-overlay" data-testid="overlay-choosing-word">
